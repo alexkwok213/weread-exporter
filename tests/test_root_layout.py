@@ -1,4 +1,5 @@
 """Root-level XHTML must be discoverable and export with working resource links."""
+from contextlib import closing
 import base64
 import hashlib
 import plistlib
@@ -40,11 +41,12 @@ class RootLayoutTest(unittest.TestCase):
             (book / chapter_path).write_text(cover)
             style = book / style_path
             style.write_text('body {color:black}')
-            with sqlite3.connect(data / 'Documents/WeReadDB_123.db') as db:
+            with closing(sqlite3.connect(data / 'Documents/WeReadDB_123.db')) as db:
                 db.execute('create table WRBook(bookId TEXT,title TEXT,author TEXT,isbn TEXT,publisher TEXT,chapterSize INTEGER,format TEXT)')
                 db.execute('create table WRChapter(bookId TEXT,chapterIdx INTEGER,title TEXT,indentLevel INTEGER,relativePath TEXT,relativePaths BLOB)')
                 db.execute("insert into WRBook values('1','Root book','Author','','',1,'epub')")
                 db.execute("insert into WRChapter values('1',1,'Cover',1,?,NULL)", (chapter_path,))
+                db.commit()
             with patch.object(worker, 'DATA', data):
                 item = worker.discover()[0]
                 self.assertTrue(item['ready'], item['status'])

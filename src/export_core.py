@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Export downloaded WeRead EPUB cache files on macOS; source files stay read-only."""
+"""Export downloaded WeRead EPUB cache files; source files stay read-only."""
 import argparse
 import base64
-import ctypes as C
 from datetime import datetime, timezone
 import hashlib
-import fcntl
 from html.parser import HTMLParser
 from html.entities import name2codepoint
 import json
 import posixpath
 from pathlib import Path, PurePosixPath
 import re
-import subprocess
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+
+from image_match import assign_images, hint_geometry, image_dimensions
+from platform_compat import aes_cbc, file_lock
 
 BOOKS = {}
 XHTML = 'http://www.w3.org/1999/xhtml'
@@ -28,26 +29,6 @@ NCX = 'http://www.daisy.org/z3986/2005/ncx/'
 ET.register_namespace('', XHTML)
 ET.register_namespace('epub', EPUB)
 ET.register_namespace('dc', DC)
-
-_crypto = C.CDLL('/usr/lib/system/libcommonCrypto.dylib')
-_crypto.CCCrypt.argtypes = [C.c_uint, C.c_uint, C.c_uint, C.c_void_p,
-    C.c_size_t, C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p,
-    C.c_size_t, C.POINTER(C.c_size_t)]
-_crypto.CCCrypt.restype = C.c_int
-
-def aes_cbc(cipher, key, iv=None):
-    if len(key) not in (16, 24, 32) or len(cipher) % 16:
-        raise ValueError('Invalid AES input lengths')
-    secret = C.create_string_buffer(key)
-    source = C.create_string_buffer(cipher)
-    ivbuf = C.create_string_buffer(iv) if iv is not None else None
-    target = C.create_string_buffer(len(cipher) + 16)
-    written = C.c_size_t()
-    status = _crypto.CCCrypt(1, 0, 1, secret, len(key), ivbuf, source,
-                             len(cipher), target, len(target), C.byref(written))
-    if status:
-        raise ValueError('AES decryption failed; account/cache may not match')
-    return target.raw[:written.value]
 
 def decode_file(blob, account):
     if not blob.startswith(b'WR721KEY'):
@@ -71,7 +52,23 @@ def write_image_cache(path, blob):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.', delete=False) as handle:
         handle.write(blob)
         temporary = Path(handle.name)
-    temporary.replace(path)
+    # Windows refuses os.replace when another process created the same target
+    # between our existence check and the rename. Treat that as a benign race.
+    for attempt in range(10):
+        try:
+            if path.exists():
+                temporary.unlink(missing_ok=True)
+                return
+            temporary.replace(path)
+            return
+        except OSError:
+            if path.exists():
+                temporary.unlink(missing_ok=True)
+                return
+            if attempt == 9:
+                temporary.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 def image_type(blob):
     if blob.startswith(b'\xff\xd8'):
@@ -150,7 +147,9 @@ def find_books_root():
     return matches[0]
 
 def chapter_files(book):
-    return {str(path.relative_to(book)) for folder in (book, book / 'Text')
+    # Android WeRead keeps plaintext EPUB chapters in a '0' subfolder.
+    return {path.relative_to(book).as_posix()
+            for folder in (book, book / 'Text', book / '0')
             for path in folder.glob('*')
             if path.is_file() and path.suffix in ('.xhtml', '.html')}
 
@@ -158,6 +157,64 @@ def image_files(book):
     return [path for folder in book.iterdir()
             if folder.is_dir() and folder.name in ('Images', 'images')
             for path in folder.iterdir() if path.is_file()]
+
+ANDROID_IMAGE_NAME = re.compile(r'^[0-9a-f]{64}(?:\.[01])?$')
+
+def android_image_paths(book, docs):
+    """Map image URL -> local file for Android books (empty for other caches).
+
+    The Android cache stores in-book images under a server-assigned 64-hex
+    resource id, so hashing the URL cannot find them. Pair them by the original
+    pixel geometry carried in the markup, breaking equal-geometry ties with the
+    order the files were unpacked.
+    """
+    if not any(ANDROID_IMAGE_NAME.match(path.name) for path in book.iterdir()
+               if path.is_file()):
+        return {}
+    index = {}
+    index_file = book / '_image_index.json'
+    if index_file.is_file():
+        try:
+            index = json.loads(index_file.read_text('utf-8'))
+        except (OSError, ValueError):
+            index = {}
+    candidates = []
+    for path in book.iterdir():
+        if not (path.is_file() and ANDROID_IMAGE_NAME.match(path.name)):
+            continue
+        with path.open('rb') as handle:
+            head = handle.read(65536)
+            size = image_dimensions(head)
+            if not size:
+                # JPEG headers can sit past the first block of a large file.
+                size = image_dimensions(head + handle.read())
+        if not size:
+            continue
+        entry = index.get(path.name) or {}
+        try:
+            modified = int(entry.get('mtime_ns') or path.stat().st_mtime_ns)
+        except OSError:
+            modified = 0
+        candidates.append({'key': path.name, 'size': size,
+                           'order': (modified, int(entry.get('inode') or 0),
+                                     path.name)})
+    candidates.sort(key=lambda item: item['order'])
+    requests = []
+    seen = set()
+    for relative in sorted(docs):
+        for node in docs[relative].iter():
+            if node.tag.rsplit('}', 1)[-1] != 'img':
+                continue
+            url = node.get('src', '')
+            if not url.startswith('https://') or url in seen:
+                continue
+            seen.add(url)
+            requests.append({'key': url, 'size': hint_geometry(node.attrib)})
+    if not requests or not candidates:
+        return {}
+    mapping = assign_images(requests, candidates)
+    by_name = {item['key']: book / item['key'] for item in candidates}
+    return {url: by_name[name] for url, name in mapping.items() if name in by_name}
 
 def export_book(book_id, root, output, cache, fetch_missing=False):
     metadata = BOOKS[book_id]
@@ -216,13 +273,27 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
                               if relative in [p.split('#', 1)[0] for p in ch['paths']])
         docs[relative] = doc
     for path in sorted(list((book / 'Styles').glob('*.css')) + list((book / 'css').glob('*.css'))
-                       + list((book / 'wereadstyle').glob('*.css'))):
+                       + list((book / 'wereadstyle').glob('*.css')) + list((book / '0').glob('*.css'))):
         plain = decode_file(read_source(path), account)
         plain.decode('utf-8')
-        name = str(path.relative_to(book))
+        name = path.relative_to(book).as_posix()
         resources[name], media[name] = plain, 'text/css'
     image_cache = book / 'com.hackemist.SDWebImageCache.cachedImages'
-    cached = {p.name[:32]: p for p in image_cache.glob('*') if p.is_file()}
+    cached = {}
+    # Mac caches use a 32-character MD5 prefix; Android stores 64-character
+    # image hashes directly in the book folder. Index both without changing
+    # existing Mac behaviour.
+    for folder in (image_cache, book):
+        for path in folder.glob('*'):
+            if path.is_file():
+                cached.setdefault(path.name[:32], path)
+                if len(path.name) >= 64:
+                    cached.setdefault(path.name[:64], path)
+
+    # Android names in-book images with a server-assigned resource id, so no
+    # hash of the URL can find them. Recover the URL -> file pairing from the
+    # geometry hints in the chapter markup plus the unpack order of the files.
+    android_local = android_image_paths(book, docs)
 
     def resolve_image(url, name=None):
         if url in remote_images:
@@ -231,7 +302,8 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
         if parsed.scheme != 'https' or parsed.hostname != 'res.weread.qq.com':
             raise ValueError('Unexpected image source')
         digest = hashlib.md5(url.encode('utf-8')).hexdigest()
-        local = cached.get(digest)
+        sha_digest = hashlib.sha256(url.encode('utf-8')).hexdigest()
+        local = android_local.get(url) or cached.get(digest) or cached.get(sha_digest)
         cache_path = cache / book_id / digest
         if local:
             blob = read_source(local)
@@ -239,10 +311,11 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
             blob = cache_path.read_bytes()
         elif fetch_missing:
             clean = re.sub(r'&x+$', '', url)
-            response = subprocess.run(['/usr/bin/curl', '--fail', '--location',
-                '--silent', '--show-error', '--connect-timeout', '8', '--max-time',
-                '30', clean], capture_output=True, check=True)
-            blob = response.stdout
+            # urllib works on both macOS and Windows; the old hard-coded curl
+            # path made image download fail on Windows.
+            request = urllib.request.Request(clean, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                blob = response.read()
             image_type(blob)
             write_image_cache(cache_path, blob)
         else:
@@ -258,7 +331,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
         if not path.is_file():
             continue
         plain = decode_file(read_source(path), account)
-        name = str(path.relative_to(book))
+        name = path.relative_to(book).as_posix()
         # Some cache entries contain a CDN URL instead of image bytes.
         if plain.startswith(b'https://'):
             resolved = resolve_image(plain.decode('utf-8').strip(), name)
@@ -441,8 +514,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
                         raise ValueError('Missing stylesheet resource: ' + target)
     if any(hashlib.sha256(p.read_bytes()).hexdigest() != digest for p, digest in hashes.items()):
         raise ValueError('A source file changed during export')
-    with (output / '.publish.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with file_lock(output / '.publish.lock'):
         safe_title = re.sub(r'[/:\\\x00-\x1f]', '_', metadata['title']).strip(' .') or book_id
         filename = output / (safe_title + '.epub')
         if filename.exists():

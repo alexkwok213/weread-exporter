@@ -1,6 +1,7 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -56,6 +57,22 @@ class Book:
     author: str
     chapters: list
     issue: str
+    fingerprint: str = ''
+    downloaded: int = 0
+    expected: int = 0
+    exported: bool = False
+    epub: str = ''
+    source_cached: bool = True
+    format: str = 'epub'
+
+    @property
+    def id(self):
+        parts = self.root.rstrip('/').split('/')
+        return parts[-4] + ':' + parts[-2]
+
+    @property
+    def ready(self):
+        return not self.issue
 
 
 def local_path(folder, ref):
@@ -69,14 +86,17 @@ class BookFiles:
     def __init__(self, volume, root):
         self.volume, self.root = volume, root
         self.decoded = {}
+        self.digest = hashlib.sha256()
         folder = root.removesuffix('/0/')
         account = root.rstrip('/').split('/')[-4]
-        for name in entries(volume, folder):
+        for name in sorted(entries(volume, folder)):
             path = folder + '/' + name
             # Individual chapter .res names are often symlinks to a multi-chapter
             # archive. Decode each regular archive once.
             if name.endswith('.res') and stat.S_ISREG(volume.inode_at(path).i_mode):
-                for member, data in decode_package(read(volume, path), account).items():
+                blob = read(volume, path)
+                self.digest.update(name.encode() + hashlib.sha256(blob).digest())
+                for member, data in decode_package(blob, account).items():
                     relative = local_path('', member)
                     if relative == 'info.txt':
                         continue  # Each segment has its own chapter metadata.
@@ -90,37 +110,50 @@ class BookFiles:
         return read(self.volume, self.root + path)
 
 
+def content_fingerprint(source, book):
+    digest = hashlib.sha256(source.digest.digest())
+    for path in sorted({p for _, files in book.chapters for p in files}):
+        digest.update(path.encode() + hashlib.sha256(source.get(path)).digest())
+    digest.update(json.dumps([book.title, book.author, book.chapters, book.issue], ensure_ascii=False).encode())
+    return digest.hexdigest()
+
+
 def catalogue(volume, account, db):
     folder = account + '/books'
     for bid in entries(volume, folder):
         if not re.fullmatch(r'[\w-]+', bid):
             continue
-        row = db.execute('SELECT title,author,chapterSize,format,offlineStatus FROM Book WHERE bookId=?', (bid,)).fetchone()
+        row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus FROM Book WHERE bookId=?', (bid,)).fetchone()
         if not row:
             continue
         title, author, total, kind, offline = row
         root = folder + '/' + bid + '/0/'
         chapters = []
         issue = ''
-        if kind != 'epub':
+        found, expected = 0, 0
+        digest = hashlib.sha256()
+        if kind not in ('epub', 'txt'):
             issue = '未支持的格式 ' + str(kind)
-            if not offline and entries(volume, folder + '/' + bid) == ['seg'] and not entries(volume, folder + '/' + bid + '/seg'):
-                issue = '仅有目录，未发现离线正文'
         else:
-            for name, files in db.execute('SELECT title,files FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
-                paths = [local_path('', f) for f in json.loads(files or '[]')]
+            for name, files, uid in db.execute('SELECT title,files,chapterUid FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
+                paths = ([f'{bid}_{uid}_o'] if kind == 'txt' else
+                         [local_path('', f) for f in json.loads(files or '[]')])
                 chapters.append((name or '正文', paths))
             if not chapters or (total and len(chapters) != total) or any(not paths for _, paths in chapters):
                 issue = '章节索引不完整'
             else:
                 paths = {f for _, files in chapters for f in files}
+                expected = len(paths)
                 found = 0
                 try:
                     source = BookFiles(volume, root)
-                    for path in paths:
+                    digest.update(source.digest.digest())
+                    for path in sorted(paths):
                         try:
-                            if source.get(path):
+                            blob = source.get(path)
+                            if blob:
                                 found += 1
+                            digest.update(path.encode() + hashlib.sha256(blob).digest())
                         except FileNotFoundError:
                             pass
                     if found < len(paths):
@@ -128,7 +161,9 @@ def catalogue(volume, account, db):
                         issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
                 except (ValueError, RuntimeError, BadZipFile) as exc:
                     issue = '缓存校验失败 ' + str(exc)
-        yield Book(root, title or bid, author or '', chapters, issue)
+        digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
+        yield Book(root, title or bid, author or '', chapters, issue,
+                   digest.hexdigest(), found, expected, format=kind)
 
 
 def scan():
@@ -156,7 +191,7 @@ class Chapter(epub.EpubHtml):
         return self.content
 
 
-def make_epub(volume, book):
+def make_epub(book, source):
     if book.issue:
         raise ValueError(book.issue)
     result = epub.EpubBook()
@@ -164,7 +199,6 @@ def make_epub(volume, book):
     result.set_title(book.title)
     result.set_language('zh-CN')
     result.add_author(book.author)
-    source = BookFiles(volume, book.root)
     assets = {}
     pages = {}
 
@@ -205,11 +239,22 @@ def make_epub(volume, book):
             if path in pages:
                 continue
             blob = source.get(path)
-            try:
-                dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
-            except etree.XMLSyntaxError:
-                normalized, _ = parse_xhtml(blob)
-                dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
+            if book.format == 'txt':
+                text = blob.decode('utf-8-sig')
+                if not text.strip():
+                    raise ValueError('章节正文为空 ' + title)
+                dom = etree.Element('{http://www.w3.org/1999/xhtml}html', nsmap={None: 'http://www.w3.org/1999/xhtml'})
+                head = etree.SubElement(dom, 'head')
+                etree.SubElement(head, 'title').text = title
+                body = etree.SubElement(dom, 'body')
+                etree.SubElement(body, 'h1').text = title
+                etree.SubElement(body, 'pre', style='white-space: pre-wrap; font-family: inherit').text = text.replace('\r\n', '\n').replace('\r', '\n')
+            else:
+                try:
+                    dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
+                except etree.XMLSyntaxError:
+                    normalized, _ = parse_xhtml(blob)
+                    dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
             folder = posixpath.dirname(path)
             for node in dom.iter():
                 if not isinstance(node.tag, str):
@@ -228,11 +273,12 @@ def make_epub(volume, book):
                 if not ref or ref.startswith('data:'):
                     continue
                 node.set(attr, resource(ref, folder))
-            page = Chapter(uid='page%d' % len(pages), title=title, file_name=path, media_type='application/xhtml+xml',
+            target = path + '.xhtml' if book.format == 'txt' else path
+            page = Chapter(uid='page%d' % len(pages), title=title, file_name=target, media_type='application/xhtml+xml',
                            content=etree.tostring(dom, encoding='utf-8', xml_declaration=True))
             result.add_item(page)
             pages[path] = page
-        result.toc.append(epub.Link(files[0], title, 'toc%d' % len(result.toc)))
+        result.toc.append(epub.Link(pages[files[0]].file_name, title, 'toc%d' % len(result.toc)))
     result.spine = list(pages.values())
     result.add_item(epub.EpubNav())
     result.add_item(epub.EpubNcx())
@@ -240,8 +286,17 @@ def make_epub(volume, book):
 
 
 def export(book, output):
+    if book.issue:
+        raise ValueError(book.issue)
     with library() as volume:
-        result = make_epub(volume, book)
+        source = BookFiles(volume, book.root)
+        before = content_fingerprint(source, book)
+        if book.fingerprint and before != book.fingerprint:
+            raise ValueError('下载内容发生变化，请刷新后重试')
+        result = make_epub(book, source)
+    with library() as volume:
+        if content_fingerprint(BookFiles(volume, book.root), book) != before:
+            raise ValueError('下载内容发生变化，已取消本次导出，稍后将重试')
     output.mkdir(parents=True, exist_ok=True)
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', book.title)[:120].strip(' .') or '微信读书'
     with tempfile.TemporaryDirectory(dir=output) as tmp:
@@ -253,10 +308,14 @@ def export(book, output):
                 raise ValueError('EPUB 校验失败')
         target = output / (title + '.epub')
         i = 2
-        while target.exists():
+        while True:
+            if not target.exists():
+                try:
+                    return draft.rename(target)
+                except FileExistsError:
+                    pass  # Another concurrent export used the same title.
             target = output / f'{title} ({i}).epub'
             i += 1
-        return draft.rename(target)
 
 
 def export_all(books, output):

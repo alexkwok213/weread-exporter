@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run synthetic Python regressions, plus Swift UI-model tests on macOS."""
+"""Run synthetic Python regressions and Swift UI-model tests on macOS."""
 from pathlib import Path
 import os
 import platform
@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 env = dict(os.environ, PYTHONPATH=str(ROOT / 'src'), PYTHONDONTWRITEBYTECODE='1')
 for test in sorted((ROOT / 'tests').glob('test_*.py')):
     subprocess.run([sys.executable, '-B', str(test)], env=env, check=True)
-if platform.system() != 'Darwin':
-    print('Swift UI tests skipped (macOS only)')
-    sys.exit(0)
 source = (ROOT / 'src/App.swift').read_text()
 with tempfile.TemporaryDirectory(prefix='weread-tests-') as temp:
     path = Path(temp)

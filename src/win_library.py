@@ -13,6 +13,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
+from urllib.error import HTTPError
 from zipfile import ZipFile, BadZipFile
 
 from dissect.hypervisor.disk.vhd import VHD
@@ -64,6 +65,7 @@ class Book:
     epub: str = ''
     source_cached: bool = True
     format: str = 'epub'
+    cover: str = ''
 
     @property
     def id(self):
@@ -123,10 +125,10 @@ def catalogue(volume, account, db):
     for bid in entries(volume, folder):
         if not re.fullmatch(r'[\w-]+', bid):
             continue
-        row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus FROM Book WHERE bookId=?', (bid,)).fetchone()
+        row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus,cover FROM Book WHERE bookId=?', (bid,)).fetchone()
         if not row:
             continue
-        title, author, total, kind, offline = row
+        title, author, total, kind, offline, cover = row
         root = folder + '/' + bid + '/0/'
         chapters = []
         issue = ''
@@ -163,7 +165,7 @@ def catalogue(volume, account, db):
                     issue = '缓存校验失败 ' + str(exc)
         digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
         yield Book(root, title or bid, author or '', chapters, issue,
-                   digest.hexdigest(), found, expected, format=kind)
+                   digest.hexdigest(), found, expected, format=kind, cover=cover or '')
 
 
 def scan():
@@ -189,6 +191,53 @@ class Chapter(epub.EpubHtml):
     # Preserve the original XHTML head, inline formatting and namespaces.
     def get_content(self, default=None):
         return self.content
+
+
+def cover_image(url):
+    urls = [url]
+    parsed = urlsplit(url)
+    if parsed.hostname in ('wfqqreader-1252317822.image.myqcloud.com', 'cdn.weread.qq.com') and '/s_' in parsed.path:
+        urls.insert(0, url.replace('/s_', '/t6_'))
+    for candidate in urls:
+        if urlsplit(candidate).scheme != 'https':
+            raise ValueError('封面地址需要使用 HTTPS')
+        try:
+            with urlopen(candidate, timeout=15) as response:
+                data = response.read()
+            break
+        except HTTPError as exc:
+            if exc.code != 404 or candidate == urls[-1]:
+                raise
+    if data.startswith(b'\xff\xd8'):
+        return data, '.jpg'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        return data, '.png'
+    raise ValueError('封面不是有效的 JPEG 或 PNG 图片')
+
+
+def add_cover(result, book, pages):
+    for path, page in pages.items():
+        if posixpath.basename(path).lower() not in ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml'):
+            continue
+        dom = etree.fromstring(page.content)
+        images = dom.xpath('//*[local-name()="img"]/@src | //*[local-name()="image"]/@*[local-name()="href"]')
+        if not images:
+            continue
+        image_path = local_path(posixpath.dirname(path), urlsplit(images[0]).path)
+        item = result.get_item_with_href(image_path)
+        if item is not None and item.media_type.startswith('image/'):
+            item.properties = ['cover-image']
+            result.add_metadata(None, 'meta', '', {'name': 'cover', 'content': item.id})
+            result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
+            return
+    if book.cover:
+        data, extension = cover_image(book.cover)
+        result.set_cover('_weread/cover' + extension, data, create_page=False)
+        page = epub.EpubCoverHtml(uid='weread-cover-page', file_name='_weread/cover.xhtml',
+                                  image_name='cover' + extension, title='封面')
+        result.add_item(page)
+        result.spine.insert(0, page)
+        result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
 
 
 def make_epub(book, source):
@@ -280,6 +329,7 @@ def make_epub(book, source):
             pages[path] = page
         result.toc.append(epub.Link(pages[files[0]].file_name, title, 'toc%d' % len(result.toc)))
     result.spine = list(pages.values())
+    add_cover(result, book, pages)
     result.add_item(epub.EpubNav())
     result.add_item(epub.EpubNcx())
     return result

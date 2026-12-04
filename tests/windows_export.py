@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 import base64
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree as ET
 from types import SimpleNamespace
 import stat
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import win_library as w
@@ -26,6 +28,7 @@ PACKAGE = base64.b64decode(
     'wjcAUEsBAhQAFAABAAAAAAAAAKqEh1Q3AAAAKwAAABIAAAAAAAAAAAAAAAAAAAAAAFRleHQv'
     'Y2hhcHRlci54aHRtbFBLBQYAAAAAAQABAEAAAABnAAAAAAA='
 )
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
 
 
 class ExportTest(unittest.TestCase):
@@ -122,6 +125,57 @@ class ExportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '下载内容发生变化'):
                 w.export(self.book, self.output)
         self.assertFalse(list(self.output.iterdir()))
+
+    def test_existing_cover_page_gets_epub3_and_legacy_cover_markers(self):
+        self.book.chapters = [('封面', ['Text/cover.xhtml']), ('正文', ['Text/1.html'])]
+        def read(_, path):
+            if path.endswith('cover.xhtml'):
+                return b'<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="../Images/cover.png"/></body></html>'
+            if path.endswith('.png'):
+                return PNG
+            return b'<html><body><p>Body stays intact</p></body></html>'
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen') as download:
+            path = w.export(self.book, self.output)
+        download.assert_not_called()
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            covers = [i for i in opf.findall('.//{*}item') if 'cover-image' in i.get('properties', '').split()]
+            self.assertEqual(len(covers), 1)
+            self.assertEqual(covers[0].get('href'), 'Images/cover.png')
+            self.assertEqual(opf.find('.//{*}meta[@name="cover"]').get('content'), covers[0].get('id'))
+            self.assertEqual(opf.find('.//{*}reference[@type="cover"]').get('href'), 'Text/cover.xhtml')
+            self.assertEqual(len(opf.findall('.//{*}itemref')), 2)
+
+    def test_txt_metadata_cover_is_embedded_and_has_a_cover_page(self):
+        self.book.format, self.book.cover = 'txt', 'https://example.com/book.png'
+        with patch.object(w, 'read', return_value='完整正文'.encode()), \
+                patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            cover = opf.find('.//{*}item[@properties="cover-image"]')
+            self.assertEqual(cover.get('media-type'), 'image/png')
+            self.assertEqual(z.read('EPUB/' + cover.get('href')), PNG)
+            self.assertEqual(opf.find('.//{*}meta[@name="cover"]').get('content'), cover.get('id'))
+            self.assertEqual(len(opf.findall('.//{*}itemref')), 2)
+            page = ET.fromstring(z.read('EPUB/_weread/cover.xhtml'))
+            self.assertEqual(page.find('.//{*}img').get('src'), 'cover.png')
+            self.assertIn('完整正文', z.read('EPUB/Text/1.html.xhtml').decode())
+
+    def test_invalid_cover_cannot_publish_a_successful_export(self):
+        self.book.cover = 'https://example.com/bad.png'
+        with patch.object(w, 'read', return_value=b'<html><body>Body</body></html>'), \
+                patch.object(w, 'urlopen', return_value=io.BytesIO(b'<html>Error</html>')):
+            with self.assertRaisesRegex(ValueError, '封面不是有效'):
+                w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_missing_larger_cover_falls_back_to_catalogue_url(self):
+        url = 'https://cdn.weread.qq.com/weread/cover/1/s_book.jpg'
+        with patch.object(w, 'urlopen', side_effect=[HTTPError(url, 404, 'Not found', {}, None), io.BytesIO(PNG)]) as fetch:
+            self.assertEqual(w.cover_image(url), (PNG, '.png'))
+        self.assertEqual(fetch.call_args_list[0].args[0], url.replace('/s_', '/t6_'))
+        self.assertEqual(fetch.call_args_list[1].args[0], url)
 
     def test_concurrent_same_title_exports_preserve_all_files(self):
         books = [w.Book(f'/data/12345678/books/{n}/0/', '同名书籍', '作者', self.book.chapters, '')

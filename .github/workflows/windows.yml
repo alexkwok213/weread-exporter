@@ -2,6 +2,7 @@ name: Windows
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -21,8 +22,58 @@ jobs:
       - run: python -m pip install -r requirements-windows.txt pyinstaller==6.22.3
       - run: python -m unittest discover -s tests -p "windows_*.py" -v
       - run: python -m PyInstaller --windowed --onedir --name WeReadWindows --specpath build --collect-all ext4 src/win_desktop.py
+      - name: Install verified Inno Setup compiler
+        shell: pwsh
+        run: |
+          $compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $compilerSetup
+          if ((Get-FileHash $compilerSetup -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw 'Inno Setup checksum mismatch'
+          }
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          $compilerInstall = Start-Process $compilerSetup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/SP-','/NOICONS','/TASKS=',('/DIR="'+$compilerDir+'"')) -WindowStyle Hidden -PassThru -Wait
+          if ($compilerInstall.ExitCode -ne 0) { throw 'Compiler installation failed' }
+          "ISCC_EXE=$compilerDir\ISCC.exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build installer and portable download
+        shell: pwsh
+        run: |
+          $packageVersion = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          python scripts/package_windows.py --version $packageVersion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installation, startup and uninstall
+        run: python tests/windows_installer_smoke.py dist/windows-release/WeReadExporter-Windows-x64-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: WeReadWindows
           path: dist/WeReadWindows/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WeReadWindows-release
+          path: dist/windows-release/*
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: WeReadWindows-release
+          path: release
+      - name: Publish Windows downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release/* --verify-tag --latest \
+              --title "微信读书导出助手 ${RELEASE_TAG#v}（Windows）" \
+              --notes-file docs/windows-release-notes.md
+          fi

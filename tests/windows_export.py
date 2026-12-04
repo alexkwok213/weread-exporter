@@ -115,7 +115,7 @@ class ExportTest(unittest.TestCase):
     def test_unused_simple_class_with_missing_background_is_removed(self):
         def read(_, path):
             if path.endswith('.html'):
-                return b'<html><head><link href="../Styles/main.css"/></head><body class="used">Text</body></html>'
+                return b'<html><head><link href="../Styles/main.css"/></head><body class="used"><!-- retained comment -->Text</body></html>'
             if path.endswith('.css'):
                 return b'/* comment */ .unused {background:url(../Images/missing.jpg)} .used {color:red}'
             raise FileNotFoundError(path)
@@ -368,6 +368,13 @@ class CryptoTest(unittest.TestCase):
         dom, count = w.parse_xhtml(b'<html><body>A</span><p><![CDATA[</span>&nbsp;]]></p><!-- </span> --><img data-w="1" data-w="1"/></body></html>')
         self.assertEqual(''.join(dom.itertext()), 'A</span>&nbsp;')
         self.assertEqual(count, 1)
+
+    def test_bare_ampersands_preserve_text_and_attributes(self):
+        dom, _ = w.parse_xhtml(b'<html><body><p>Eggs & Bread</p><a href="?a=1&b=2">Link</a><p><![CDATA[& raw]]></p></body></html>')
+        self.assertEqual(''.join(dom.itertext()), 'Eggs & BreadLink& raw')
+        self.assertEqual(dom.find('.//a').get('href'), '?a=1&b=2')
+        with self.assertRaises(ET.ParseError):
+            w.parse_xhtml(b'<html>&unknown;</html>')
 
 
 if __name__ == '__main__':

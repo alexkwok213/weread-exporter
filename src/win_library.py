@@ -450,6 +450,7 @@ def make_epub(book, source):
                     dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
             documents[path] = dom
     used_classes = {value for dom in documents.values() for node in dom.iter()
+                    if isinstance(node.tag, str)
                     for value in node.get('class', '').split()}
     has_scripts = any(isinstance(node.tag, str) and etree.QName(node).localname == 'script'
                       for dom in documents.values() for node in dom.iter())

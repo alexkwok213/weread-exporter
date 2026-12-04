@@ -8,9 +8,9 @@ def parse_xhtml(blob):
     """Normalize named entities, repeated data attributes and orphan end tags."""
     text = blob.decode('utf-8')
     # XHTML named entities need numeric equivalents in a standalone XML parser.
-    text = re.sub(r'<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|&([A-Za-z][A-Za-z0-9]*);',
+    text = re.sub(r'<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|&([A-Za-z][A-Za-z0-9]*);|&(?!#\d+;|#x[0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)',
                   lambda match: '&#' + str(name2codepoint[match[1]]) + ';'
-                  if match[1] in name2codepoint else match[0], text)
+                  if match[1] in name2codepoint else '&amp;' if match[0] == '&' else match[0], text)
     try:
         return ET.fromstring(text), 0
     except ET.ParseError as original_error:

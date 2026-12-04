@@ -346,6 +346,9 @@ def make_epub(book, source):
             return ref
         url = urlsplit(ref)
         remote = bool(url.netloc or url.scheme)
+        if remote:
+            ref = re.sub(r'&x+$', '', ref)
+            url = urlsplit(ref)
         key = ref if remote else local_path(folder, url.path)
         if key not in assets:
             if remote:

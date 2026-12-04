@@ -82,6 +82,22 @@ class ExportTest(unittest.TestCase):
             dom = ET.fromstring(z.read('EPUB/Text/1.html'))
             self.assertEqual(dom.find('.//body').text, 'A\u00a0B')
 
+    def test_orphan_closing_tags_preserve_all_body_text(self):
+        page = '<html><body>Heading</span><p>Paragraph</p></p>Tail</body></html></body></html>'
+        with patch.object(w, 'read', return_value=page.encode()):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/1.html'))
+            self.assertEqual(''.join(dom.find('.//body').itertext()), 'HeadingParagraphTail')
+
+    def test_misnested_or_truncated_markup_is_still_rejected(self):
+        for page in ('<html><body><p><span>Text</p></span></body></html>',
+                     '<html><body>Text</span>'):
+            with self.subTest(page=page), patch.object(w, 'read', return_value=page.encode()), \
+                    self.assertRaises(ET.ParseError):
+                w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
     def test_missing_list_marker_uses_css_fallback(self):
         def read(_, path):
             if path.endswith('.html'):
@@ -167,6 +183,17 @@ class ExportTest(unittest.TestCase):
             path = w.export(self.book, self.output)
         with ZipFile(path) as z:
             self.assertEqual(z.read('EPUB/Images/background.jpg'), b'\xff\xd8image')
+
+    def test_remote_image_placeholder_suffix_is_removed(self):
+        clean = 'https://res.weread.qq.com/wrepub/example.png'
+        page = '<html><body><img src="' + clean + '&amp;xxxxxxxx"/></body></html>'
+        with patch.object(w, 'read', return_value=page.encode()), \
+                patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+            path = w.export(self.book, self.output)
+        fetch.assert_called_once_with(clean, timeout=15)
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/pictures/example.png'), PNG)
+            self.assertNotIn(b'https://', z.read('EPUB/Text/1.html'))
 
     def test_txt_chapters_export_to_xhtml_with_a_complete_toc(self):
         self.book.format = 'txt'
@@ -296,6 +323,11 @@ class CryptoTest(unittest.TestCase):
         self.assertEqual(''.join(dom.itertext()), 'A\xa0B')
         with self.assertRaises(ValueError):
             w.parse_xhtml(b'<html><img data-w="1" data-w="2"/></html>')
+
+    def test_orphan_repair_does_not_change_comments_or_cdata(self):
+        dom, count = w.parse_xhtml(b'<html><body>A</span><p><![CDATA[</span>&nbsp;]]></p><!-- </span> --><img data-w="1" data-w="1"/></body></html>')
+        self.assertEqual(''.join(dom.itertext()), 'A</span>&nbsp;')
+        self.assertEqual(count, 1)
 
 
 if __name__ == '__main__':

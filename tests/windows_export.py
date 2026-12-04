@@ -270,6 +270,15 @@ class ExportTest(unittest.TestCase):
             opf = ET.fromstring(z.read('EPUB/content.opf'))
             self.assertEqual(opf.find('.//{*}item[@href="Images/picture.png"]').get('media-type'), 'image/png')
 
+    def test_remote_image_without_extension_has_explicit_media_type(self):
+        url = 'https://res.weread.qq.com/wrepub/epub_1_1'
+        page = ('<html><body><img src="' + url + '"/></body></html>').encode()
+        with patch.object(w, 'read', return_value=page), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="pictures/epub_1_1"]').get('media-type'), 'image/png')
+
     def test_image_pointer_cannot_fetch_an_unrelated_host(self):
         def read(_, path):
             return (b'<html><body><img src="../Images/picture.png"/></body></html>'

@@ -251,18 +251,22 @@ def catalogue_snapshot(account):
     raise sqlite3.DatabaseError('微信读书目录正在更新，请稍后刷新') from last_error
 
 
-def scan():
+def scan(book_ids=None):
     books = []
     with library() as volume:
         for uid in entries(volume, DATABASES):
             if not uid.isdigit():
                 continue
             account = DATABASES + '/' + uid
+            selected = None if book_ids is None else {
+                identity.split(':', 1)[1] for identity in book_ids if identity.startswith(uid + ':')}
+            if selected == set():
+                continue
             if 'books' not in entries(volume, account):
                 continue
             # SQLite can replay the WAL on a validated temporary copy only.
             with catalogue_snapshot(account) as db:
-                books.extend(catalogue(volume, account, db))
+                books.extend(catalogue(volume, account, db, selected))
     return sorted(books, key=lambda b: (bool(b.issue), b.title))
 
 

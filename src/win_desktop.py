@@ -4,10 +4,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from win_library import find_disk
 from win_model import Model, FILTERS, SORTS
+from win_state import BusyError, state_path, writer_session
 
 BG, MUTED = '#f5f5f7', '#68717e'
 COLORS = {'待导出': '#147ad6', '已导出': '#21844a', '导出失败': '#c33c37',
@@ -332,7 +333,20 @@ class App:
             self.root.destroy()
 
 
+def main():
+    try:
+        with writer_session(state_path()):
+            root = tk.Tk()
+            App(root)
+            root.mainloop()
+    except BusyError as exc:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror('微信读书导出助手', str(exc), parent=root)
+        root.destroy()
+        return 3
+    return 0
+
+
 if __name__ == '__main__':
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    sys.exit(main())

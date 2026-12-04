@@ -21,8 +21,8 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python -m pip install pyinstaller==6.22.3
-.\.venv\Scripts\python -m PyInstaller --noconfirm --windowed --onedir --name WeReadWindows --specpath build --collect-all ext4 src/win_desktop.py
-.\.venv\Scripts\python scripts/package_windows.py --version 2.6.0
+.\.venv\Scripts\python -m PyInstaller --noconfirm installer/windows.spec
+.\.venv\Scripts\python scripts/package_windows.py --version 2.7.0
 .\.venv\Scripts\python tests/windows_installer_smoke.py dist/windows-release/WeReadExporter-Windows-x64-Setup.exe
 ```
 
@@ -30,7 +30,8 @@ python -m venv .venv
 
 - `WeReadExporter-Windows-x64-Setup.exe`：仅为当前用户安装，提供中文向导、开始菜单及可选桌面快捷方式。
 - `WeReadExporter-Windows-x64-Portable.zip`：包含完整程序目录及依赖。
-- `SHA256SUMS.txt`：安装包与 ZIP 的 SHA-256。
+- `WeReadExporter-Windows-x64-CLI.zip`：仅命令行入口，共享自带的运行环境。
+- `SHA256SUMS.txt`：安装包与各 ZIP 的 SHA-256。
 
 安装与卸载测试在 `build/` 内的隔离目录进行，校验全部运行文件、启动程序，并确认卸载保留用户设置和导出文件。中文安装消息来自 [Inno Setup 6.7.4 的简体中文翻译](https://github.com/jrsoftware/issrc/blob/is-6_7_4/Files/Languages/Unofficial/ChineseSimplified.isl)，保留了原作者说明。
 
@@ -39,15 +40,15 @@ python -m venv .venv
 `.github/workflows/windows.yml` 对 PR 和 main 执行功能测试、程序打包、安装包编译与安装／启动／卸载测试。只有上述检查全部通过的 `v*` 标签才会把安装包、ZIP 和校验文件发布到 Releases。
 
 ```powershell
-git tag v2.6.0
-git push origin v2.6.0
+git tag v2.7.0
+git push origin v2.7.0
 ```
 
-标签版本用于安装包显示版本。发布任务独立授予 `contents: write`，其他构建任务只读仓库。下载地址使用固定附件名，因此 README 中的 Windows 直接下载链接会指向最新版。
+发布前更新 `src/win_cli.py` 中的 `__version__`，并同步 CLI 指南的版本示例。标签版本用于安装包显示版本。发布任务独立授予 `contents: write`，其他构建任务只读仓库。下载地址使用固定附件名，因此 README 中的 Windows 直接下载链接会指向最新版。
 
 ## macOS 命令行
 
-要求 macOS、Python 3.10+，以及本机已下载书籍的微信读书。此命令行入口供 Mac 使用；Windows 使用独立桌面程序。
+要求 macOS、Python 3.10+，以及本机已下载书籍的微信读书。此命令行入口供 Mac 使用；Windows 的命令行入口见 [CLI 指南](CLI.md)。
 
 ```bash
 python3 src/worker.py scan
@@ -86,3 +87,7 @@ python3 scripts/test.py
 - `installer/`：Windows 安装脚本和中文消息。
 - `scripts/`：构建与打包入口。
 - `icons/`：图标源码和预览。
+
+## CLI 源码与 Python 安装
+
+`python src/win_cli.py --help` 可运行 Windows CLI；`python -m pip install .` 会安装 `weread-exporter` 命令。AI 调用约定见 [CLI 指南](CLI.md)。GUI 和 CLI 通过 `installer/windows.spec` 构建为两个共享运行环境的可执行文件。

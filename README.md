@@ -61,6 +61,26 @@ Windows 也提供[免安装 ZIP 版](https://github.com/alexkwok213/weread-expor
 
 阅读器会保存自己的书籍副本。重新导出后，需要在阅读器里重新导入新文件，才能看到更新后的封面和内容。
 
+## 5. 让 AI 或脚本操作（Windows CLI）
+
+Windows 安装包同时包含桌面版和命令行工具。只用 CLI 时，也可以[下载独立 CLI ZIP](https://github.com/alexkwok213/weread-exporter/releases/latest/download/WeReadExporter-Windows-x64-CLI.zip)，解压整个 `WeReadCLI` 文件夹即可使用，无需安装 Python。
+
+在微信读书中完成登录和离线下载后，让 AI 调用 `weread-exporter.exe`。使用安装包的默认安装位置时，PowerShell 示例：
+
+```powershell
+$cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
+& $cli --help
+& $cli status
+& $cli scan
+& $cli export --all
+```
+
+`status` 快速读取已有导出历史；`scan` 检查本机书籍并返回 ID；`export` 执行导出。业务命令默认返回 JSON，AI 可以读取书籍状态、文件路径、错误及退出码。`export --id` 可以只导出指定书籍。
+
+执行 CLI 导出前，请先退出桌面助手；只读的 `status` 和 `scan` 可以与新版桌面助手同时使用。如果只打算使用 CLI，可在安装完成时取消「启动微信读书导出助手」。
+
+完整安装方式、按书名筛选、按 ID 导出、JSON 格式和退出码见 [AI／CLI 使用指南](docs/CLI.md)。
+
 ## 常见问题
 
 | 遇到的情况 | 可以这样处理 |

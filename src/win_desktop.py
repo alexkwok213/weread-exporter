@@ -20,7 +20,7 @@ class App:
         top = ttk.Frame(wrap)
         top.pack(fill='x')
         ttk.Label(top, text='本机书库', font=('Microsoft YaHei UI', 16, 'bold')).pack(side='left')
-        self.batch = ttk.Button(top, text='导出全部可读书籍', command=self.save_all)
+        self.batch = ttk.Button(top, text='导出全部已下载书籍', command=self.save_all)
         self.batch.pack(side='right', padx=8)
         self.refresh = ttk.Button(top, text='刷新书库', command=self.reload)
         self.refresh.pack(side='right')
@@ -33,7 +33,7 @@ class App:
         self.listing.configure(yscrollcommand=scroll.set)
         bottom = ttk.Frame(wrap)
         bottom.pack(side='bottom', fill='x')
-        self.output = Path('D:/微信读书导出/新版') if Path('D:/').exists() else Path.home() / 'Downloads' / '微信读书导出'
+        self.output = Path('D:/微信读书导出/Windows') if Path('D:/').exists() else Path.home() / 'Downloads' / '微信读书导出'
         self.location = ttk.Label(bottom, text=str(self.output))
         self.location.pack(side='left')
         self.save = ttk.Button(bottom, text='导出 EPUB', command=self.save_book)

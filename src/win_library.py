@@ -1,4 +1,4 @@
-"""Read the Androws book catalogue and unpacked chapters without mounting the disk."""
+"""Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import io
@@ -7,15 +7,20 @@ from pathlib import Path
 import posixpath
 import re
 import sqlite3
+import stat
 import tempfile
+import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
-from zipfile import ZipFile
+from zipfile import ZipFile, BadZipFile
 
 from dissect.hypervisor.disk.vhd import VHD
 from ebooklib import epub
 from ext4 import Volume
 from lxml import etree
+
+from win_crypto import decode_package
+from xhtml_compat import parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
 
@@ -60,6 +65,31 @@ def local_path(folder, ref):
     return path
 
 
+class BookFiles:
+    def __init__(self, volume, root):
+        self.volume, self.root = volume, root
+        self.decoded = {}
+        folder = root.removesuffix('/0/')
+        account = root.rstrip('/').split('/')[-4]
+        for name in entries(volume, folder):
+            path = folder + '/' + name
+            # Individual chapter .res names are often symlinks to a multi-chapter
+            # archive. Decode each regular archive once.
+            if name.endswith('.res') and stat.S_ISREG(volume.inode_at(path).i_mode):
+                for member, data in decode_package(read(volume, path), account).items():
+                    relative = local_path('', member)
+                    if relative == 'info.txt':
+                        continue  # Each segment has its own chapter metadata.
+                    if relative in self.decoded and self.decoded[relative] != data:
+                        raise ValueError('分段包文件版本不一致 ' + relative)
+                    self.decoded[relative] = data
+
+    def get(self, path):
+        if path in self.decoded:
+            return self.decoded[path]
+        return read(self.volume, self.root + path)
+
+
 def catalogue(volume, account, db):
     folder = account + '/books'
     for bid in entries(volume, folder):
@@ -85,15 +115,19 @@ def catalogue(volume, account, db):
             else:
                 paths = {f for _, files in chapters for f in files}
                 found = 0
-                for path in paths:
-                    try:
-                        if volume.inode_at(root + path).i_size:
-                            found += 1
-                    except FileNotFoundError:
-                        pass
-                if found < len(paths):
-                    state = '已离线' if offline == 2 else '缓存不完整'
-                    issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
+                try:
+                    source = BookFiles(volume, root)
+                    for path in paths:
+                        try:
+                            if source.get(path):
+                                found += 1
+                        except FileNotFoundError:
+                            pass
+                    if found < len(paths):
+                        state = '已离线' if offline == 2 else '缓存不完整'
+                        issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
+                except (ValueError, RuntimeError, BadZipFile) as exc:
+                    issue = '缓存校验失败 ' + str(exc)
         yield Book(root, title or bid, author or '', chapters, issue)
 
 
@@ -130,19 +164,61 @@ def make_epub(volume, book):
     result.set_title(book.title)
     result.set_language('zh-CN')
     result.add_author(book.author)
+    source = BookFiles(volume, book.root)
     assets = {}
     pages = {}
+
+    def resource(ref, folder):
+        if ref.startswith(('data:', '#')):
+            return ref
+        url = urlsplit(ref)
+        remote = bool(url.netloc or url.scheme)
+        key = ref if remote else local_path(folder, url.path)
+        if key not in assets:
+            if remote:
+                if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', ref):
+                    raise ValueError('不支持的外部资源 ' + ref)
+                with urlopen(ref, timeout=15) as response:
+                    data = response.read()
+                if not data.startswith((b'\xff\xd8', b'\x89PNG', b'GIF8', b'RIFF')):
+                    raise ValueError('配图无效 ' + ref)
+                target = 'pictures/' + posixpath.basename(url.path)
+            else:
+                target = key
+                data = source.get(key)
+            uid = 'asset%d' % len(assets)
+            assets[key] = target
+            if target.endswith('.css'):
+                data = stylesheet(data.decode('utf-8-sig'), posixpath.dirname(target)).encode('utf-8')
+            result.add_item(epub.EpubItem(uid=uid, file_name=target, content=data))
+        suffix = '#' + url.fragment if url.fragment and not remote else ''
+        return posixpath.relpath(assets[key], folder or '.') + suffix
+
+    def stylesheet(css, folder):
+        css = re.sub(r'url\(\s*([\x22\x27]?)(.*?)\1\s*\)',
+                     lambda m: 'url("' + resource(m[2], folder) + '")', css)
+        return re.sub(r'(@import\s+)([\x22\x27])(.*?)\2',
+                      lambda m: m[1] + '"' + resource(m[3], folder) + '"', css)
+
     for title, files in book.chapters:
         for path in files:
             if path in pages:
                 continue
-            dom = etree.fromstring(read(volume, book.root + path),
-                                   etree.XMLParser(resolve_entities=False, no_network=True))
+            blob = source.get(path)
+            try:
+                dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
+            except etree.XMLSyntaxError:
+                normalized, _ = parse_xhtml(blob)
+                dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
             folder = posixpath.dirname(path)
             for node in dom.iter():
                 if not isinstance(node.tag, str):
                     continue
                 tag = etree.QName(node).localname
+                if 'style' in node.attrib:
+                    node.set('style', stylesheet(node.get('style'), folder))
+                if tag == 'style' and node.text:
+                    node.text = stylesheet(node.text, folder)
                 if tag not in ('img', 'image', 'link'):
                     continue
                 attr = 'src' if tag == 'img' else 'href'
@@ -151,25 +227,7 @@ def make_epub(volume, book):
                 ref = node.get(attr)
                 if not ref or ref.startswith('data:'):
                     continue
-                url = urlsplit(ref)
-                remote = bool(url.netloc or url.scheme)
-                key = ref if remote else local_path(folder, url.path)
-                if key not in assets:
-                    if remote:
-                        if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', ref):
-                            raise ValueError('不支持的外部资源 ' + ref)
-                        with urlopen(ref, timeout=15) as response:
-                            data = response.read()
-                        if not data.startswith((b'\xff\xd8', b'\x89PNG', b'GIF8', b'RIFF')):
-                            raise ValueError('配图无效 ' + ref)
-                        target = 'pictures/' + posixpath.basename(url.path)
-                    else:
-                        target = key
-                        data = read(volume, book.root + key)
-                    result.add_item(epub.EpubItem(uid='asset%d' % len(assets), file_name=target, content=data))
-                    assets[key] = target
-                if remote:
-                    node.set(attr, posixpath.relpath(assets[key], folder or '.'))
+                node.set(attr, resource(ref, folder))
             page = Chapter(uid='page%d' % len(pages), title=title, file_name=path, media_type='application/xhtml+xml',
                            content=etree.tostring(dom, encoding='utf-8', xml_declaration=True))
             result.add_item(page)

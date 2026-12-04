@@ -33,7 +33,7 @@ macos.mkdir(parents=True)
 subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target',
     platform.machine() + '-apple-macos13.0', str(ROOT / 'src/App.swift'),
     '-o', str(macos / 'WeReadExporter')], check=True)
-for name in ('worker.py', 'export_core.py'):
+for name in ('worker.py', 'export_core.py', 'xhtml_compat.py'):
     shutil.copy2(ROOT / 'src' / name, resources / name)
 shutil.copy2(ROOT / 'AppIcon.icns', resources / 'AppIcon.icns')
 # Preserve runtime libraries and license files; omit unrelated installed packages.

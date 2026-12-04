@@ -1,9 +1,9 @@
 """Local WeRead cache discovery and export. No account credentials or AI."""
 import argparse
 from contextlib import closing
+import fcntl
 import hashlib
 import json
-import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import shutil
@@ -15,24 +15,9 @@ import time
 import urllib.parse
 from xml.etree.ElementTree import ParseError
 import export_core as core
-from platform_compat import default_support_dir, file_lock, IS_WINDOWS
 
-
-def _default_data():
-    configured = os.environ.get('WEREAD_CACHE_ROOT')
-    if configured:
-        return Path(configured)
-    if IS_WINDOWS:
-        # Native Windows builds are not shipped yet; this is the folder where a
-        # Mac-format cache can be placed or symlinked for export on Windows.
-        return Path.home() / 'WeReadCache'
-    return Path.home() / 'Library/Containers/com.tencent.weread/Data'
-
-
-DATA = _default_data()
-SUPPORT = Path(default_support_dir())
-MODE = 'mac'          # 'mac' or 'android'
-ANDROID_ROOT = None   # extracted Android account directory
+DATA = Path.home() / 'Library/Containers/com.tencent.weread/Data'
+SUPPORT = Path.home() / 'Library/Application Support/WeReadExporter'
 
 class ExportError(Exception):
     pass
@@ -58,8 +43,8 @@ def read_paths(blob, fallback):
         result.append(decoded+('#'+url.fragment if url.fragment else ''))
     return result
 
-def snapshot_query(account, data=None):
-    source=(data or DATA) / 'Documents' / ('WeReadDB_'+account+'.db')
+def snapshot_query(account):
+    source=DATA / 'Documents' / ('WeReadDB_'+account+'.db')
     if not source.is_file():raise ExportError('找不到微信读书目录数据库')
     with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
         target=Path(tmp)/source.name
@@ -81,140 +66,15 @@ def snapshot_query(account, data=None):
             chapters=db.execute('select bookId,chapterIdx,title,indentLevel,relativePath,relativePaths,'+uid+' from WRChapter order by chapterIdx').fetchall()
         return books,chapters
 
-def android_chapter_paths(files):
-    """Map a Chapter.files blob onto paths under the book's 0/ folder.
-
-    EPUB-flavoured Android packages keep chapters in subfolders
-    (Text/cover.xhtml), so nesting is normal; only absolute paths and parent
-    traversal are dropped.
-    """
-    paths = []
-    for name in files or []:
-        if not isinstance(name, str):
-            continue
-        raw = name.strip()
-        # Absolute paths and remote sources are never legitimate here, and
-        # matching read_paths keeps both layouts equally strict.
-        if not raw or raw.startswith('/') or '://' in raw:
-            continue
-        relative = raw.replace('\\', '/')
-        if '..' in relative.split('/'):
-            continue
-        paths.append('0/' + relative)
-    return paths
-
-
-def android_discover(root=None):
-    """Discover books in a read-only extracted Android WeRead account cache.
-
-    Android WeRead stores downloaded EPUB chapters as plaintext XHTML in
-    books/<bookId>/0/. The catalogue lives in WRReader, and Chapter.files
-    maps chapter indexes to those XHTML files. The segmented .res/.st files
-    are NOT needed for EPUB export.
-    """
-    root = Path(root or ANDROID_ROOT)
-    database = root / 'WRReader'
-    books_root = root / 'books'
-    if not database.is_file():
-        raise PermissionError('找不到 Android 微信读书目录数据库：'+str(database))
-    if not books_root.is_dir():
-        raise PermissionError('找不到 Android 微信读书书籍目录：'+str(books_root))
-    # Opening read-only avoids creating WAL/SHM files in an extracted cache.
-    db = sqlite3.connect('file:' + str(database).replace('\\', '/') + '?mode=ro', uri=True)
-    try:
-        book_columns = {row[1] for row in db.execute('pragma table_info(Book)')}
-        chapter_columns = {row[1] for row in db.execute('pragma table_info(Chapter)')}
-        rows = db.execute('select bookId,title,author,isbn,publisher,chapterSize,format from Book').fetchall()
-        chapters = db.execute('select bookId,chapterIdx,title,level,files from Chapter order by chapterIdx').fetchall()
-    finally:
-        db.close()
-    result = []
-    for bid, title, author, isbn, publisher, chapter_size, book_format in rows:
-        # The shelf table keeps a placeholder row with an empty bookId; joining
-        # it with books_root would point at the books folder itself.
-        if not str(bid or '').strip():
-            continue
-        folder = books_root / str(bid)
-        item = {'id': str(root.name) + ':' + str(bid), 'book_id': str(bid),
-                'account': str(root.name), 'title': title or '书籍 '+str(bid),
-                'author': author or '', 'root': str(books_root), 'ready': False,
-                'status': '等待目录下载', 'downloaded': 0, 'expected': 0, 'fingerprint': ''}
-        if not folder.is_dir():
-            # The catalogue lists the whole shelf; only downloaded books get a
-            # folder, so say so instead of blaming the file format.
-            item['status'] = '未下载到本机'
-            result.append(item)
-            continue
-        if book_format not in ('epub', 'txt'):
-            item['status'] = '暂不支持此书格式：' + str(book_format or '未知')
-            result.append(item)
-            continue
-        chapter_list = []
-        for chapter_bid, index, chapter_title, level, files_blob in chapters:
-            if str(chapter_bid) != str(bid):
-                continue
-            try:
-                files = json.loads(files_blob or '[]')
-            except ValueError:
-                files = []
-            if not isinstance(files, list):
-                files = []
-            paths = android_chapter_paths(files)
-            chapter_list.append({'index': index, 'title': chapter_title or '未命名章节',
-                                 'level': max(1, level or 1), 'paths': paths})
-        metadata = {'title': item['title'], 'author': item['author'],
-                    'isbn': isbn or '', 'publisher': publisher or '', 'chapters': chapter_list}
-        item['metadata'] = metadata
-        expected = {p for chapter in chapter_list for p in chapter['paths']}
-        item['expected'] = len(expected)
-        item['downloaded'] = sum(1 for p in expected if (folder / p).is_file())
-        try:
-            if not chapter_list:
-                raise ExportError('等待完整目录下载')
-            if chapter_size and len(chapter_list) < chapter_size:
-                raise ExportError('等待完整目录下载')
-            if not expected:
-                # Only a catalogue that names no file at all is the segmented
-                # flavour; an EPUB whose chapters are simply absent must say
-                # "not downloaded" instead of blaming the format.
-                if not any(chapter['paths'] for chapter in chapter_list):
-                    raise ExportError('目录里没有正文文件（疑似分段格式）')
-                has_assets = (folder / '0').is_dir()
-                raise ExportError('正文未下载' if has_assets else '未下载到本机')
-            if item['downloaded'] != len(expected):
-                raise ExportError('正文下载未完成（'+str(item['downloaded'])+'/'+str(len(expected))+'）')
-            digest = hashlib.sha256(json.dumps(metadata, ensure_ascii=False, sort_keys=True).encode())
-            source_files = [folder / p for p in sorted(expected)]
-            source_files += sorted((folder / '0').glob('*.css'))
-            for path in source_files:
-                if path.is_file():
-                    stat = path.stat()
-                    digest.update(str(path.relative_to(folder).as_posix()).encode())
-                    digest.update(str((stat.st_size, stat.st_mtime_ns)).encode())
-            item['fingerprint'] = digest.hexdigest()
-            item['ready'] = True
-            item['status'] = '下载完成，可导出'
-        except ExportError as error:
-            item['status'] = str(error)
-        result.append(item)
-    return result
-
-
-def discover(data=None):
-    if MODE == 'android':
-        return android_discover(ANDROID_ROOT)
-    data=data or DATA
-    library=data/'Library'
-    if not library.is_dir():
-        raise PermissionError('找不到微信读书缓存目录：'+str(library)+
-                              '（根目录存在：'+str(data.is_dir())+'）')
+def discover():
+    library=DATA/'Library'
     # Explicit directory read lets TCC denials reach the UI instead of showing an empty list.
     accounts=[p for p in library.iterdir() if p.is_dir() and p.name.isdigit() and (p/'Books').is_dir()]
     result=[]
     for account in accounts:
         bookdirs={p.name:p for p in (account/'Books').iterdir() if p.is_dir() and p.name.isdigit()}
         if not bookdirs:continue
-        books,allchapters=snapshot_query(account.name, data)
+        books,allchapters=snapshot_query(account.name)
         catalog={row[0]:row for row in books}
         chapters={}
         for bid,index,title,level,fallback,blob,uid in allchapters:
@@ -296,7 +156,8 @@ def scan_books(output,state):
 def export_one(identity,output,statefile,cache,seed):
     locks=statefile.parent/'locks';locks.mkdir(parents=True,exist_ok=True)
     digest=hashlib.sha256(identity.encode()).hexdigest()
-    with file_lock(locks/(digest+'.lock')):
+    with (locks/(digest+'.lock')).open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
         return _export_one(identity,output,statefile,cache,seed)
 
 def _export_one(identity,output,statefile,cache,seed):
@@ -319,65 +180,29 @@ def _export_one(identity,output,statefile,cache,seed):
         Path(result['epub']).unlink()
         raise ExportError('下载内容发生变化，已取消本次导出，稍后将重试')
     result['fingerprint']=item['fingerprint'];result['exported_at']=time.time()
-    with file_lock(statefile.parent/'export.lock'):
+    with (statefile.parent/'export.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
         state=state_load(statefile)
         state[state_key(item,output)]=result
         temp=statefile.with_suffix('.tmp');temp.write_text(json.dumps(state,ensure_ascii=False,indent=2));temp.replace(statefile)
     return {'skipped':False,'result':result}
 
-def android_probe():
-    """Read-only detection of the Androws Android WeRead installation on Windows."""
-    result={'installed':False,'vhd':'','supported':False,
-            'hint':'当前导出核心仅支持 Mac 版缓存目录结构。'}
-    if not IS_WINDOWS:
-        return result
-    candidates=[Path(os.environ['ANDROWS_DATA_VHD'])] if os.environ.get('ANDROWS_DATA_VHD') else []
-    for drive in ('C','D','E'):
-        for prefix in ('Program Files','Program Files (x86)'):
-            candidates.append(Path(drive+':/')/prefix/'Tencent/Androws/Image/data.vhd')
-    for candidate in candidates:
-        if candidate.is_file():
-            result.update({'installed':True,'vhd':str(candidate),
-                'hint':'检测到应用宝 Androws 安卓版微信读书。其 data.vhd 为 ext4 虚拟机磁盘，'
-                       '章节为分段加密格式，暂不能直接导出 EPUB；可用 scripts/extract_android_cache.py '
-                       '只读提取缓存用于分析。'})
-            break
-    return result
-
-
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['scan','export','probe'])
+    parser.add_argument('action',choices=['scan','export'])
     parser.add_argument('--id');parser.add_argument('--output',type=Path,default=Path.home()/'Downloads/微信读书导出')
     parser.add_argument('--state',type=Path,default=SUPPORT/'state.json')
     parser.add_argument('--cache',type=Path,default=SUPPORT/'images')
     parser.add_argument('--seed',type=Path,default=Path(__file__).parent/'image_seed')
-    parser.add_argument('--cache-root',type=Path,help='Mac 格式微信读书缓存根目录（含 Library/Documents）')
-    parser.add_argument('--android-root',type=Path,help='Android 微信读书账号缓存目录（含 WRReader/books）')
     args=parser.parse_args()
-    global DATA, MODE, ANDROID_ROOT
-    if args.cache_root:
-        DATA=args.cache_root.resolve()
-    if args.android_root:
-        MODE='android'
-        ANDROID_ROOT=args.android_root.resolve()
     output=args.output.resolve()
     try:
-        if args.action=='probe':
-            response={'android':android_probe(),'cache_root':str(DATA),'mode':MODE,
-                      'android_root':str(ANDROID_ROOT or '')}
-        elif args.action=='scan':response={'books':scan_books(output,state_load(args.state))}
+        if args.action=='scan':response={'books':scan_books(output,state_load(args.state))}
         else:
             response=export_one(args.id,output,args.state,args.cache,args.seed)
         print(json.dumps({'ok':True,**response},ensure_ascii=False))
     except PermissionError:
-        if IS_WINDOWS:
-            message=('无法读取缓存目录：'+str(DATA)+'。请确认该目录存在、包含 Library/Documents，'
-                     '且当前账号有读取权限。')
-        else:
-            message=('需要允许“微信读书导出助手”读取微信读书缓存。请在系统设置 → 隐私与安全性 → '
-                     '完全磁盘访问权限中添加此应用，然后退出并重新打开。')
-        print(json.dumps({'ok':False,'kind':'permission','error':message},ensure_ascii=False))
+        print(json.dumps({'ok':False,'kind':'permission','error':'需要允许“微信读书导出助手”读取微信读书缓存。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中添加此应用，然后退出并重新打开。'},ensure_ascii=False))
     except subprocess.CalledProcessError:
         print(json.dumps({'ok':False,'kind':'network','error':'配图下载失败，尚未保存 EPUB。请检查网络后重试。自动模式会稍后再次尝试。'},ensure_ascii=False))
     except (UnicodeDecodeError, ValueError, ParseError) as error:

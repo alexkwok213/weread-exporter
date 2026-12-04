@@ -1,0 +1,137 @@
+"""Windows regression tests. Run from the project root with the Windows dependencies."""
+from contextlib import nullcontext
+import base64
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile, BadZipFile
+from xml.etree import ElementTree as ET
+from types import SimpleNamespace
+import stat
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+import win_library as w
+from win_crypto import decode_package
+
+
+# Synthetic ZipCrypto ZIP wrapped with the Android AES password header. Contains
+# no account data or copyrighted book text. Account identifier is 12345678.
+PACKAGE = base64.b64decode(
+    'o0T+QAAAAAEAAAABAAAAIASbav8whgobEJLJUI1Z2p7vLhqreGKlMUY+443Pk8/lAAAAA'
+    'AAAAL1QSwMEFAABAAAAAAAAAKqEh1Q3AAAAKwAAABIAAABUZXh0L2NoYXB0ZXIueGh0bWwZ'
+    'Vn5mW+iU0cLYqLG+vz4W28nXJQ4yKeh4XJMaUuZIPCZilRTRI/1ZXc4EAhwd32WeKLh/'
+    'wjcAUEsBAhQAFAABAAAAAAAAAKqEh1Q3AAAAKwAAABIAAAAAAAAAAAAAAAAAAAAAAFRleHQv'
+    'Y2hhcHRlci54aHRtbFBLBQYAAAAAAQABAEAAAABnAAAAAAA='
+)
+
+
+class ExportTest(unittest.TestCase):
+    def setUp(self):
+        self.book = w.Book('/books/123/0/', '书名', '作者', [('章节', ['Text/1.html'])], '')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output = Path(self.tmp.name)
+        volume = patch.object(w, 'library', return_value=nullcontext(None))
+        volume.start()
+        self.addCleanup(volume.stop)
+        files = patch.object(w, 'entries', return_value=[])
+        files.start()
+        self.addCleanup(files.stop)
+
+    def test_existing_file_preserved_and_chapter_readable(self):
+        old = self.output / '书名.epub'
+        old.write_bytes(b'original')
+        page = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>标题</title></head><body>正文</body></html>'
+        with patch.object(w, 'read', return_value=page.encode()):
+            path = w.export(self.book, self.output)
+        self.assertEqual(old.read_bytes(), b'original')
+        with ZipFile(path) as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn('正文', z.read('EPUB/Text/1.html').decode())
+            self.assertIn(b'Text/1.html', z.read('EPUB/nav.xhtml'))
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            item = opf.find(".//{*}item[@href='Text/1.html']")
+            self.assertEqual(item.get('media-type'), 'application/xhtml+xml')
+
+    def test_incomplete_book_cannot_publish(self):
+        self.book.issue = '章节索引不完整'
+        with self.assertRaises(ValueError):
+            w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_missing_image_cannot_publish(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body><img src="../Images/1.jpg"/></body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_batch_skips_unavailable_and_continues_after_failure(self):
+        unavailable = w.Book('/books/2/0/', '未下载', '', [], '无正文')
+        other = w.Book('/books/3/0/', '另一本', '', self.book.chapters, '')
+        with patch.object(w, 'export', side_effect=[ValueError('图片缺失'), 'ok.epub']) as save:
+            paths, errors = w.export_all([self.book, unavailable, other], self.output)
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(paths, ['ok.epub'])
+        self.assertEqual(errors, ['《书名》 图片缺失'])
+
+    def test_encrypted_book_exports_without_unpacked_chapters(self):
+        self.book.root = '/data/12345678/books/123/0/'
+        self.book.chapters = [('章节', ['Text/chapter.xhtml'])]
+        volume = SimpleNamespace(inode_at=lambda _: SimpleNamespace(i_mode=stat.S_IFREG))
+        with patch.object(w, 'library', return_value=nullcontext(volume)), \
+                patch.object(w, 'entries', return_value=['1.res']), \
+                patch.object(w, 'read', return_value=PACKAGE):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            self.assertIn(b'synthetic chapter', z.read('EPUB/Text/chapter.xhtml'))
+
+    def test_css_background_images_are_embedded(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body><p>Text</p></body></html>'
+            if path.endswith('.css'):
+                return b'body {background:url("../Images/background.jpg")}'
+            return b'\xff\xd8image'
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/Images/background.jpg'), b'\xff\xd8image')
+
+    def test_asset_paths_stay_in_book(self):
+        self.assertEqual(w.local_path('Text', '../Images/a.jpg'), 'Images/a.jpg')
+        for ref in ('../../outside', '/outside', '%2e%2e/%2e%2e/outside', 'D:/x', '..\\x'):
+            with self.assertRaises(ValueError):
+                w.local_path('Text', ref)
+
+
+class CryptoTest(unittest.TestCase):
+    def test_decrypts_synthetic_segment_with_crc_check(self):
+        self.assertEqual(decode_package(PACKAGE, '12345678'), {
+            'Text/chapter.xhtml': b'<html><body>synthetic chapter</body></html>'})
+
+    def test_rejects_wrong_account_truncation_and_corruption(self):
+        with self.assertRaises((ValueError, RuntimeError)):
+            decode_package(PACKAGE, '87654321')
+        for blob in (PACKAGE[:10], PACKAGE[:-1], bytes(4) + PACKAGE[4:]):
+            with self.assertRaises(ValueError):
+                decode_package(blob, '12345678')
+        damaged = bytearray(PACKAGE)
+        damaged[125] ^= 1
+        with self.assertRaises((ValueError, RuntimeError, BadZipFile)):
+            decode_package(damaged, '12345678')
+
+    def test_xhtml_normalization_preserves_text_and_checks_conflicts(self):
+        dom, count = w.parse_xhtml(b'<html><body><p>A&nbsp;B</p><img data-w="1" data-w="1"/></body></html>')
+        self.assertEqual(count, 1)
+        self.assertEqual(''.join(dom.itertext()), 'A\xa0B')
+        with self.assertRaises(ValueError):
+            w.parse_xhtml(b'<html><img data-w="1" data-w="2"/></html>')
+
+
+if __name__ == '__main__':
+    unittest.main()

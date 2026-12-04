@@ -3,13 +3,13 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
 import re
 import time
 import unicodedata
 
 from win_library import Book, scan, export
+from win_state import state_path as default_state_path, save_state
 
 FILTERS = ('全部', '待导出', '未就绪', '已导出', '导出失败')
 SORTS = ('未导出优先', '书名排序')
@@ -22,7 +22,7 @@ def normalized(text):
 
 class Model:
     def __init__(self, state_path=None, scanner=scan, exporter=export, clock=time.time):
-        self.state_path = state_path or Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'WeReadExporter/desktop_state.json'
+        self.state_path = state_path or default_state_path()
         try:
             self.state = json.loads(self.state_path.read_text('utf-8'))
         except (FileNotFoundError, ValueError):
@@ -64,10 +64,7 @@ class Model:
 
     def save(self):
         self.state['settings'] = {'output': str(self.output), 'auto': self.auto, 'limit': self.limit}
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.state_path.with_suffix('.tmp')
-        temp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), 'utf-8')
-        temp.replace(self.state_path)
+        save_state(self.state_path, self.state)
 
     def category(self, book):
         if book.exported:

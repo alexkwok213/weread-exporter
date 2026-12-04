@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "weread-exporter-cli"
+description = "JSON CLI for downloaded Windows WeRead books"
+requires-python = ">=3.12"
+license = "MIT"
+dynamic = ["version", "dependencies"]
+
+[project.scripts]
+weread-exporter = "win_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["win_cli", "win_library", "win_crypto", "win_state", "xhtml_compat"]
+
+[tool.setuptools.dynamic]
+version = {attr = "win_cli.__version__"}
+dependencies = {file = ["requirements-windows.txt"]}

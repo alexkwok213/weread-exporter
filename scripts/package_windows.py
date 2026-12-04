@@ -21,8 +21,8 @@ def main():
     if not re.fullmatch(r'\d+\.\d+\.\d+', args.version):
         parser.error('--version must be a numeric version such as 2.6.0')
     app, output = args.app_dir.resolve(), args.output.resolve()
-    if not (app / 'WeReadWindows.exe').is_file() or not args.iscc.is_file():
-        parser.error('Build WeReadWindows first and provide an installed Inno Setup compiler with --iscc')
+    if not all((app / name).is_file() for name in ('WeReadWindows.exe', 'weread-exporter.exe')) or not args.iscc.is_file():
+        parser.error('Build installer/windows.spec first and provide an Inno Setup compiler with --iscc')
     files = sorted(p for p in app.rglob('*') if p.is_file())
     for path in files:
         if path.suffix.lower() in ('.epub', '.res', '.db', '.sqlite') or path.name == 'desktop_state.json':
@@ -36,9 +36,15 @@ def main():
         for path in files:
             archive.write(path, 'WeReadWindows/' + path.relative_to(app).as_posix())
         archive.write(ROOT / 'LICENSE', 'WeReadWindows/LICENSE.txt')
+    cli = output / 'WeReadExporter-Windows-x64-CLI.zip'
+    with ZipFile(cli, 'w', ZIP_DEFLATED) as archive:
+        for path in files:
+            if path.relative_to(app).as_posix() != 'WeReadWindows.exe':
+                archive.write(path, 'WeReadCLI/' + path.relative_to(app).as_posix())
+        archive.write(ROOT / 'LICENSE', 'WeReadCLI/LICENSE.txt')
     installer = output / 'WeReadExporter-Windows-x64-Setup.exe'
     checksums = []
-    for path in (installer, portable):
+    for path in (installer, portable, cli):
         with path.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         checksums.append(digest + '  ' + path.name)

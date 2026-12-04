@@ -177,6 +177,16 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(fresh.warnings, warnings)
         self.assertIn(warnings[0], reopened.detail(fresh))
 
+    def test_existing_exports_appear_before_the_first_scan_finishes(self):
+        self.model.save()
+        removed = next(iter(self.model.destination['exports'].values()))
+        Path(removed['epub']).unlink()
+        reopened = Model(self.model.state_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(len(reopened.books), 74)
+        self.assertTrue(all(b.exported and Path(b.epub).is_file() for b in reopened.books))
+        self.assertFalse(reopened.busy)
+
     def test_permission_error_stops_queue_and_keeps_permission_message(self):
         def fail(book, output):
             if book.id == '12345678:3':

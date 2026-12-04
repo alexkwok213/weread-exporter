@@ -43,6 +43,12 @@ class Model:
         self.closing = False
         self.message, self.error, self.last_checked = '正在读取本机下载…', '', ''
         self.revision = 0
+        # Valid EPUB history is available before a large cache scan finishes.
+        for saved in self.destination['exports'].values():
+            if Path(saved.get('epub', '')).is_file():
+                book = Book(**saved)
+                book.exported = True
+                self.books.append(book)
 
     @property
     def destination(self):

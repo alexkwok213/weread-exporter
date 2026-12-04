@@ -1,6 +1,6 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 import hashlib
 import io
 import json
@@ -10,6 +10,7 @@ import re
 import sqlite3
 import stat
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
@@ -25,6 +26,9 @@ from win_crypto import decode_package
 from xhtml_compat import parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
+COVER_PAGES = ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml',
+               'frontcover.xhtml', 'frontcover.html')
+_catalogue_cache = {}
 
 
 def find_disk():
@@ -66,6 +70,7 @@ class Book:
     source_cached: bool = True
     format: str = 'epub'
     cover: str = ''
+    warnings: list = field(default_factory=list)
 
     @property
     def id(self):
@@ -85,9 +90,10 @@ def local_path(folder, ref):
 
 
 class BookFiles:
-    def __init__(self, volume, root):
+    def __init__(self, volume, root, decode=True):
         self.volume, self.root = volume, root
         self.decoded = {}
+        self.packages = []
         self.digest = hashlib.sha256()
         folder = root.removesuffix('/0/')
         account = root.rstrip('/').split('/')[-4]
@@ -98,15 +104,23 @@ class BookFiles:
             if name.endswith('.res') and stat.S_ISREG(volume.inode_at(path).i_mode):
                 blob = read(volume, path)
                 self.digest.update(name.encode() + hashlib.sha256(blob).digest())
-                for member, data in decode_package(blob, account).items():
-                    relative = local_path('', member)
-                    if relative == 'info.txt':
-                        continue  # Each segment has its own chapter metadata.
-                    if relative in self.decoded and self.decoded[relative] != data:
-                        raise ValueError('分段包文件版本不一致 ' + relative)
-                    self.decoded[relative] = data
+                self.packages.append((blob, account))
+        if decode:
+            self.decode()
+
+    def decode(self):
+        for blob, account in self.packages:
+            for member, data in decode_package(blob, account).items():
+                relative = local_path('', member)
+                if relative == 'info.txt':
+                    continue  # Each segment has its own chapter metadata.
+                if relative in self.decoded and self.decoded[relative] != data:
+                    raise ValueError('分段包文件版本不一致 ' + relative)
+                self.decoded[relative] = data
+        self.packages.clear()
 
     def get(self, path):
+        self.decode()
         if path in self.decoded:
             return self.decoded[path]
         return read(self.volume, self.root + path)
@@ -120,52 +134,121 @@ def content_fingerprint(source, book):
     return digest.hexdigest()
 
 
-def catalogue(volume, account, db):
+def catalogue(volume, account, db, book_ids=None):
     folder = account + '/books'
     for bid in entries(volume, folder):
-        if not re.fullmatch(r'[\w-]+', bid):
+        if not re.fullmatch(r'[\w-]+', bid) or (book_ids is not None and bid not in book_ids):
             continue
         row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus,cover FROM Book WHERE bookId=?', (bid,)).fetchone()
         if not row:
             continue
-        title, author, total, kind, offline, cover = row
-        root = folder + '/' + bid + '/0/'
-        chapters = []
-        issue = ''
-        found, expected = 0, 0
-        digest = hashlib.sha256()
-        if kind not in ('epub', 'txt'):
-            issue = '未支持的格式 ' + str(kind)
+        try:
+            yield inspect_book(volume, folder, bid, row, db)
+        except (ValueError, TypeError, OSError, RuntimeError, BadZipFile) as exc:
+            issue = '缓存读取失败 ' + str(exc)
+            fingerprint = hashlib.sha256((bid + issue).encode()).hexdigest()
+            yield Book(folder + '/' + bid + '/0/', row[0] or bid, row[1] or '',
+                       [], issue, fingerprint, format=row[3] or '', cover=row[5] or '')
+
+
+def inspect_book(volume, folder, bid, row, db):
+    title, author, total, kind, offline, cover = row
+    root = folder + '/' + bid + '/0/'
+    chapters = []
+    issue = ''
+    found, expected = 0, 0
+    digest = hashlib.sha256()
+    cache_key = None
+    if kind not in ('epub', 'txt'):
+        issue = '未支持的格式 ' + str(kind)
+    else:
+        for name, files, uid in db.execute('SELECT title,files,chapterUid FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
+            paths = ([f'{bid}_{uid}_o'] if kind == 'txt' else
+                     [local_path('', f) for f in json.loads(files or '[]')])
+            chapters.append((name or '正文', paths))
+        if not chapters or (total and len(chapters) != total) or any(not paths for _, paths in chapters):
+            issue = '章节索引不完整'
         else:
-            for name, files, uid in db.execute('SELECT title,files,chapterUid FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
-                paths = ([f'{bid}_{uid}_o'] if kind == 'txt' else
-                         [local_path('', f) for f in json.loads(files or '[]')])
-                chapters.append((name or '正文', paths))
-            if not chapters or (total and len(chapters) != total) or any(not paths for _, paths in chapters):
-                issue = '章节索引不完整'
+            paths = {f for _, files in chapters for f in files}
+            expected = len(paths)
+            found = 0
+            try:
+                source = BookFiles(volume, root, decode=False)
+                cache_key = (root, source.digest.digest(), json.dumps([row, chapters], ensure_ascii=False))
+                cached = _catalogue_cache.get(cache_key)
+                if cached is not None:
+                    return replace(cached)
+                digest.update(source.digest.digest())
+                for path in sorted(paths):
+                    try:
+                        blob = source.get(path)
+                        if blob:
+                            found += 1
+                        digest.update(path.encode() + hashlib.sha256(blob).digest())
+                    except FileNotFoundError:
+                        pass
+                if found < len(paths):
+                    state = '已离线' if offline == 2 else '缓存不完整'
+                    issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
+            except (ValueError, RuntimeError, BadZipFile) as exc:
+                issue = '缓存校验失败 ' + str(exc)
+    digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
+    book = Book(root, title or bid, author or '', chapters, issue,
+                digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+    # Reuse only fully verified encrypted chapters. Every scan still hashes the
+    # actual archive bytes and catalogue metadata, and export verifies again.
+    if book.ready and cache_key is not None and paths <= source.decoded.keys():
+        _catalogue_cache[cache_key] = replace(book)
+        if len(_catalogue_cache) > 512:
+            _catalogue_cache.pop(next(iter(_catalogue_cache)), None)
+    return book
+
+
+@contextmanager
+def catalogue_snapshot(account):
+    last_error = None
+    for attempt in range(4):
+        with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
+            try:
+                with library() as volume:
+                    available = entries(volume, account)
+                    main = read(volume, account + '/WRReader')
+                    (Path(tmp) / 'WRReader').write_bytes(main)
+                    if 'WRReader-wal' in available:
+                        (Path(tmp) / 'WRReader-wal').write_bytes(read(volume, account + '/WRReader-wal'))
+            except OSError as exc:
+                last_error = exc
             else:
-                paths = {f for _, files in chapters for f in files}
-                expected = len(paths)
-                found = 0
-                try:
-                    source = BookFiles(volume, root)
-                    digest.update(source.digest.digest())
-                    for path in sorted(paths):
-                        try:
-                            blob = source.get(path)
-                            if blob:
-                                found += 1
-                            digest.update(path.encode() + hashlib.sha256(blob).digest())
-                        except FileNotFoundError:
-                            pass
-                    if found < len(paths):
-                        state = '已离线' if offline == 2 else '缓存不完整'
-                        issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
-                except (ValueError, RuntimeError, BadZipFile) as exc:
-                    issue = '缓存校验失败 ' + str(exc)
-        digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
-        yield Book(root, title or bid, author or '', chapters, issue,
-                   digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+                # A live ext4 inode can expose a stale WAL length during a
+                # checkpoint. Prefer WAL recovery, then a separately validated
+                # committed database. Neither path writes to the source.
+                for checkpoint_only in (False, True):
+                    db = None
+                    try:
+                        if checkpoint_only:
+                            path = Path(tmp) / 'checkpoint.db'
+                            path.write_bytes(main)
+                            db = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
+                        else:
+                            db = sqlite3.connect(Path(tmp) / 'WRReader')
+                        # The client's FTS tables use its private "tag"
+                        # tokenizer. Check the catalogue tables we actually use.
+                        for table in ('Book', 'Chapter', 'ShelfItem'):
+                            if db.execute('PRAGMA quick_check(' + table + ')').fetchone()[0] != 'ok':
+                                raise sqlite3.DatabaseError('目录快照校验失败')
+                    except (OSError, sqlite3.DatabaseError) as exc:
+                        last_error = exc
+                        if db is not None:
+                            db.close()
+                        continue
+                    try:
+                        yield db
+                    finally:
+                        db.close()
+                    return
+        if attempt < 3:
+            time.sleep(0.25 * (attempt + 1))
+    raise sqlite3.DatabaseError('微信读书目录正在更新，请稍后刷新') from last_error
 
 
 def scan():
@@ -177,13 +260,9 @@ def scan():
             account = DATABASES + '/' + uid
             if 'books' not in entries(volume, account):
                 continue
-            # SQLite can replay the WAL on the temporary copy only.
-            with tempfile.TemporaryDirectory() as tmp:
-                for name in ('WRReader', 'WRReader-wal'):
-                    if name in entries(volume, account):
-                        (Path(tmp) / name).write_bytes(read(volume, account + '/' + name))
-                with closing(sqlite3.connect(Path(tmp) / 'WRReader')) as db:
-                    books.extend(catalogue(volume, account, db))
+            # SQLite can replay the WAL on a validated temporary copy only.
+            with catalogue_snapshot(account) as db:
+                books.extend(catalogue(volume, account, db))
     return sorted(books, key=lambda b: (bool(b.issue), b.title))
 
 
@@ -218,7 +297,7 @@ def cover_image(url):
 def add_cover(result, book, pages):
     existing = None
     for path, page in pages.items():
-        if posixpath.basename(path).lower() not in ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml'):
+        if posixpath.basename(path).lower() not in COVER_PAGES:
             continue
         dom = etree.fromstring(page.content)
         images = dom.xpath('//*[local-name()="img" or local-name()="image"]')
@@ -227,8 +306,11 @@ def add_cover(result, book, pages):
         image = images[0]
         attr = 'src' if etree.QName(image).localname == 'img' else next(
             (a for a in image.attrib if etree.QName(a).localname == 'href'), 'href')
-        image_path = local_path(posixpath.dirname(path), urlsplit(image.get(attr, '')).path)
-        existing = page, dom, image, attr, result.get_item_with_href(image_path)
+        item = None
+        if not book.cover:
+            image_path = local_path(posixpath.dirname(path), urlsplit(image.get(attr, '')).path)
+            item = result.get_item_with_href(image_path)
+        existing = page, dom, image, attr, item
         break
     if book.cover:
         # Some cached EPUB cover pages contain a white placeholder. The catalogue
@@ -265,41 +347,123 @@ def make_epub(book, source):
     assets = {}
     pages = {}
 
+    def picture_type(data):
+        for signature, media in ((b'\xff\xd8', 'image/jpeg'), (b'\x89PNG', 'image/png'),
+                                  (b'GIF8', 'image/gif')):
+            if data.startswith(signature):
+                return media
+        if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+            return 'image/webp'
+        return ''
+
+    def fetch_picture(url):
+        url = re.sub(r'&x+$', '', url)
+        if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', url):
+            raise ValueError('不支持的外部资源 ' + url)
+        with urlopen(url, timeout=15) as response:
+            data = response.read()
+        media = picture_type(data)
+        if not media:
+            raise ValueError('配图无效 ' + url)
+        return data, media
+
     def resource(ref, folder):
         if ref.startswith(('data:', '#')):
             return ref
         url = urlsplit(ref)
         remote = bool(url.netloc or url.scheme)
+        if remote:
+            ref = re.sub(r'&x+$', '', ref)
+            url = urlsplit(ref)
         key = ref if remote else local_path(folder, url.path)
         if key not in assets:
+            media_type = ''
             if remote:
-                if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', ref):
-                    raise ValueError('不支持的外部资源 ' + ref)
-                with urlopen(ref, timeout=15) as response:
-                    data = response.read()
-                if not data.startswith((b'\xff\xd8', b'\x89PNG', b'GIF8', b'RIFF')):
-                    raise ValueError('配图无效 ' + ref)
+                data, media_type = fetch_picture(ref)
                 target = 'pictures/' + posixpath.basename(url.path)
             else:
                 target = key
-                data = source.get(key)
+                try:
+                    data = source.get(key)
+                except FileNotFoundError as missing:
+                    if not key.endswith('.css'):
+                        raise
+                    try:
+                        source.get('Text/ErrLossFileSourcePre.html')
+                    except FileNotFoundError:
+                        raise missing
+                    data = b''
+                    message = '原缓存缺少样式文件，已使用阅读器默认排版'
+                    if message not in book.warnings:
+                        book.warnings = book.warnings + [message]
+                if data.startswith(b'https://'):
+                    data, media_type = fetch_picture(data.decode('utf-8').strip())
             uid = 'asset%d' % len(assets)
             assets[key] = target
             if target.endswith('.css'):
                 data = stylesheet(data.decode('utf-8-sig'), posixpath.dirname(target)).encode('utf-8')
-            result.add_item(epub.EpubItem(uid=uid, file_name=target, content=data))
+            elif not media_type:
+                media_type = picture_type(data)
+            result.add_item(epub.EpubItem(uid=uid, file_name=target, media_type=media_type, content=data))
         suffix = '#' + url.fragment if url.fragment and not remote else ''
         return posixpath.relpath(assets[key], folder or '.') + suffix
 
     def stylesheet(css, folder):
-        css = re.sub(r'url\(\s*([\x22\x27]?)(.*?)\1\s*\)',
-                     lambda m: 'url("' + resource(m[2], folder) + '")', css)
+        # A missing image in a simple class unused by every chapter is inert.
+        # Keep complex selectors and scripted books strict, as in the Mac app.
+        if not has_scripts:
+            masked = re.sub(r"""/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                            lambda m: ' ' * len(m[0]), css)
+            removals = []
+            for rule in re.finditer(r'([^{}]+)\{([^{}]*)\}', masked):
+                selector = re.fullmatch(r'\s*\.([A-Za-z_][\w-]*)\s*', rule[1])
+                if selector is None or selector[1] in used_classes:
+                    continue
+                declarations = css[rule.start(2):rule.end(2)]
+                for link in re.findall(r'''url\(\s*["']?([^)"']+?)\s*["']?\s*\)''', declarations):
+                    url = urlsplit(link)
+                    if not url.path or url.scheme or url.netloc:
+                        continue
+                    try:
+                        source.get(local_path(folder, url.path))
+                    except FileNotFoundError:
+                        removals.append((rule.start(), rule.end()))
+                        break
+            for start, end in reversed(removals):
+                css = css[:start] + css[end:]
+        def css_url(match):
+            prefix = match[1] or ''
+            try:
+                return prefix + 'url("' + resource(match[3], folder) + '")'
+            except FileNotFoundError:
+                if prefix:
+                    return prefix + 'none'  # CSS falls back to list-style-type.
+                raise
+        css = re.sub(r'((?<![\w-])list-style-image\s*:\s*)?url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
+                     css_url, css, flags=re.IGNORECASE)
         return re.sub(r'(@import\s+)([\x22\x27])(.*?)\2',
                       lambda m: m[1] + '"' + resource(m[3], folder) + '"', css)
 
+    def copyright_background(css, folder):
+        def fallback(match):
+            url = urlsplit(match[3])
+            if url.scheme or url.netloc:
+                return match[0]
+            try:
+                source.get(local_path(folder, url.path))
+            except FileNotFoundError:
+                message = '版权页背景引用失效，已使用默认背景'
+                if message not in book.warnings:
+                    book.warnings = book.warnings + [message]
+                return match[1] + 'none'
+            return match[0]
+        return re.sub(r'((?<![\w-])background-image\s*:\s*)url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
+                      fallback, css, flags=re.IGNORECASE)
+
+    documents = {}
     for title, files in book.chapters:
         for path in files:
-            if path in pages:
+            if path in documents:
                 continue
             blob = source.get(path)
             if book.format == 'txt':
@@ -315,20 +479,60 @@ def make_epub(book, source):
             else:
                 try:
                     dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
+                    if any(isinstance(node, etree._Entity) for node in dom.iter()):
+                        normalized, _ = parse_xhtml(blob)
+                        dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
                 except etree.XMLSyntaxError:
                     normalized, _ = parse_xhtml(blob)
                     dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
+            documents[path] = dom
+    used_classes = {value for dom in documents.values() for node in dom.iter()
+                    if isinstance(node.tag, str)
+                    for value in node.get('class', '').split()}
+    has_scripts = any(isinstance(node.tag, str) and etree.QName(node).localname == 'script'
+                      for dom in documents.values() for node in dom.iter())
+    anchors = {}
+    for path, dom in documents.items():
+        for node in dom.iter():
+            if not isinstance(node.tag, str):
+                continue
+            for value in (node.get('id'), node.get('name') if etree.QName(node).localname == 'a' else None):
+                if value:
+                    anchors.setdefault(value, set()).add(path)
+    for title, files in book.chapters:
+        for path in files:
+            if path in pages:
+                continue
+            dom = documents[path]
+            cover_node = None
+            if book.cover and posixpath.basename(path).lower() in COVER_PAGES:
+                cover_node = next((node for node in dom.iter() if isinstance(node.tag, str)
+                                   and etree.QName(node).localname in ('img', 'image')), None)
             folder = posixpath.dirname(path)
             for node in dom.iter():
                 if not isinstance(node.tag, str):
                     continue
                 tag = etree.QName(node).localname
+                if tag == 'a':
+                    url = urlsplit(node.get('href', ''))
+                    if not url.scheme and not url.netloc and url.fragment and (
+                            not url.path or url.path.lower().endswith(('.html', '.xhtml', '.htm'))):
+                        target = local_path(folder, url.path) if url.path else path
+                        choices = anchors.get(unquote(url.fragment), set())
+                        if target not in choices and len(choices) == 1:
+                            target = posixpath.relpath(next(iter(choices)), folder or '.')
+                            node.set('href', url._replace(path=target).geturl())
                 if 'style' in node.attrib:
-                    node.set('style', stylesheet(node.get('style'), folder))
+                    style = node.get('style')
+                    if tag == 'body' and posixpath.basename(path).lower() in ('copyright.xhtml', 'copyright.html'):
+                        style = copyright_background(style, folder)
+                    node.set('style', stylesheet(style, folder))
                 if tag == 'style' and node.text:
                     node.text = stylesheet(node.text, folder)
                 if tag not in ('img', 'image', 'link'):
                     continue
+                if node is cover_node:
+                    continue  # add_cover replaces this image with the catalogue cover.
                 attr = 'src' if tag == 'img' else 'href'
                 if tag == 'image' and attr not in node.attrib:
                     attr = '{http://www.w3.org/1999/xlink}href'

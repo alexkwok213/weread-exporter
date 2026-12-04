@@ -5,24 +5,29 @@ import re
 import xml.etree.ElementTree as ET
 
 def parse_xhtml(blob):
-    """Normalize XHTML named entities and identical repeated data-* attributes."""
+    """Normalize named entities, repeated data attributes and orphan end tags."""
     text = blob.decode('utf-8')
     # XHTML named entities need numeric equivalents in a standalone XML parser.
-    text = re.sub(r'<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|&([A-Za-z][A-Za-z0-9]*);',
+    text = re.sub(r'<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|&([A-Za-z][A-Za-z0-9]*);|&(?!#\d+;|#x[0-9a-fA-F]+;|[A-Za-z][A-Za-z0-9]*;)',
                   lambda match: '&#' + str(name2codepoint[match[1]]) + ';'
-                  if match[1] in name2codepoint else match[0], text)
+                  if match[1] in name2codepoint else '&amp;' if match[0] == '&' else match[0], text)
     try:
         return ET.fromstring(text), 0
     except ET.ParseError as original_error:
-        if 'duplicate attribute' not in str(original_error):
-            raise
         line_offsets = [0]
         for line in text.splitlines(keepends=True):
             line_offsets.append(line_offsets[-1] + len(line))
         removals = []
+        closing_removals = []
 
         class DuplicateScanner(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=False)
+                self.stack = []
+                self.misnested = False
+
             def handle_starttag(self, tag, attrs):
+                self.stack.append(tag)
                 raw = self.get_starttag_text()
                 start = re.match(r'<[A-Za-z_:][\w:.-]*', raw)
                 if start is None:
@@ -48,12 +53,25 @@ def parse_xhtml(blob):
 
             def handle_startendtag(self, tag, attrs):
                 self.handle_starttag(tag, attrs)
+                self.stack.pop()
 
-        scanner = DuplicateScanner(convert_charrefs=False)
+            def handle_endtag(self, tag):
+                if self.stack and self.stack[-1] == tag:
+                    self.stack.pop()
+                elif tag in self.stack:
+                    self.misnested = True
+                else:
+                    line, column = self.getpos()
+                    offset = line_offsets[line - 1] + column
+                    match = re.match(r'</' + re.escape(tag) + r'\s*>', text[offset:], re.IGNORECASE)
+                    if match:
+                        closing_removals.append((offset, offset + match.end()))
+
+        scanner = DuplicateScanner()
         scanner.feed(text)
         scanner.close()
-        if not removals:
+        if scanner.misnested or not (removals or closing_removals):
             raise original_error
-        for start, end in sorted(removals, reverse=True):
+        for start, end in sorted(removals + closing_removals, reverse=True):
             text = text[:start] + text[end:]
         return ET.fromstring(text), len(removals)

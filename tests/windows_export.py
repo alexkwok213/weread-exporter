@@ -74,6 +74,145 @@ class ExportTest(unittest.TestCase):
             w.export(self.book, self.output)
         self.assertFalse(list(self.output.iterdir()))
 
+    def test_internal_named_entities_become_standalone_xhtml(self):
+        page = '<!DOCTYPE html [<!ENTITY nbsp "&#160;">]><html><head><title>Title</title></head><body>A&nbsp;B</body></html>'
+        with patch.object(w, 'read', return_value=page.encode()):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/1.html'))
+            self.assertEqual(dom.find('.//body').text, 'A\u00a0B')
+
+    def test_orphan_closing_tags_preserve_all_body_text(self):
+        page = '<html><body>Heading</span><p>Paragraph</p></p>Tail</body></html></body></html>'
+        with patch.object(w, 'read', return_value=page.encode()):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/1.html'))
+            self.assertEqual(''.join(dom.find('.//body').itertext()), 'HeadingParagraphTail')
+
+    def test_misnested_or_truncated_markup_is_still_rejected(self):
+        for page in ('<html><body><p><span>Text</p></span></body></html>',
+                     '<html><body>Text</span>'):
+            with self.subTest(page=page), patch.object(w, 'read', return_value=page.encode()), \
+                    self.assertRaises(ET.ParseError):
+                w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_missing_list_marker_uses_css_fallback(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body><ul><li>Text</li></ul></body></html>'
+            if path.endswith('.css'):
+                return b'ul {list-style-type: disc; list-style-image: url(../Images/list.png)}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            css = z.read('EPUB/Styles/main.css')
+            self.assertIn(b'list-style-image: none', css)
+            self.assertIn(b'list-style-type: disc', css)
+
+    def test_unused_simple_class_with_missing_background_is_removed(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body class="used"><!-- retained comment -->Text</body></html>'
+            if path.endswith('.css'):
+                return b'/* comment */ .unused {background:url(../Images/missing.jpg)} .used {color:red}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            css = z.read('EPUB/Styles/main.css')
+            self.assertNotIn(b'missing.jpg', css)
+            self.assertIn(b'.used {color:red}', css)
+
+    def test_class_used_in_later_chapter_keeps_missing_image_strict(self):
+        self.book.chapters.append(('Later', ['Text/2.html']))
+        def read(_, path):
+            if path.endswith('1.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body>First</body></html>'
+            if path.endswith('2.html'):
+                return b'<html><body class="later">Later</body></html>'
+            if path.endswith('.css'):
+                return b'.later {background:url(../Images/missing.jpg)}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+
+    def test_renamed_chapters_relink_unique_footnote_anchors(self):
+        self.book.chapters.append(('Notes', ['Text/2.html']))
+        def read(_, path):
+            if path.endswith('1.html'):
+                return b'<html><body><a id="back" href="part0005.html#note">Reference</a></body></html>'
+            return b'<html><body><p id="note">Note text</p><a href="part0001.html#back">Back</a></body></html>'
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            first = ET.fromstring(z.read('EPUB/Text/1.html'))
+            second = ET.fromstring(z.read('EPUB/Text/2.html'))
+            self.assertEqual(first.find('.//a').get('href'), '2.html#note')
+            self.assertEqual(second.find('.//a').get('href'), '1.html#back')
+            self.assertEqual(second.find('.//p').text, 'Note text')
+
+    def test_missing_copyright_body_background_is_reported_with_complete_text(self):
+        self.book.chapters = [('版权页', ['Text/copyright.xhtml'])]
+        def read(_, path):
+            if path.endswith('.xhtml'):
+                return b'<html><body style="background-image:url(../Images/copyright.jpg)"><p>Copyright text</p></body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, ['版权页背景引用失效，已使用默认背景'])
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/copyright.xhtml'))
+            self.assertEqual(''.join(dom.find('.//body').itertext()), 'Copyright text')
+            self.assertEqual(dom.find('.//body').get('style'), 'background-image:none')
+
+    def test_other_pages_cannot_discard_missing_backgrounds(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body style="background-image:url(../Images/missing.jpg)">Body</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, [])
+
+    def test_client_missing_source_notice_allows_stylesheet_fallback_with_warning(self):
+        def read(_, path):
+            if path.endswith('Text/ErrLossFileSourcePre.html'):
+                return b'<html><body>Client source notice</body></html>'
+            if path.endswith('.html'):
+                return b'<html><head><link href="../style.css"/></head><body>All body text</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, ['原缓存缺少样式文件，已使用阅读器默认排版'])
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/style.css'), b'')
+            self.assertIn(b'All body text', z.read('EPUB/Text/1.html'))
+
+    def test_missing_stylesheet_without_client_source_notice_is_still_blocked(self):
+        def read(_, path):
+            if path.endswith('Text/1.html'):
+                return b'<html><head><link href="../style.css"/></head><body>Body</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_scripts_and_complex_selectors_keep_missing_images_strict(self):
+        for selector, script in [('.unused,\n.used', ''), ('.used\n.unused', ''),
+                                 ('.unused', '<script>run()</script>')]:
+            with self.subTest(selector=selector, script=script):
+                def read(_, path):
+                    if path.endswith('.html'):
+                        return ('<html><head><link href="../Styles/main.css"/></head><body class="used">' + script + '</body></html>').encode()
+                    if path.endswith('.css'):
+                        return (selector + ' {background:url(../Images/missing.jpg)}').encode()
+                    raise FileNotFoundError(path)
+                with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+                    w.export(self.book, self.output)
+
     def test_batch_skips_unavailable_and_continues_after_failure(self):
         unavailable = w.Book('/books/2/0/', '未下载', '', [], '无正文')
         other = w.Book('/books/3/0/', '另一本', '', self.book.chapters, '')
@@ -105,6 +244,59 @@ class ExportTest(unittest.TestCase):
             path = w.export(self.book, self.output)
         with ZipFile(path) as z:
             self.assertEqual(z.read('EPUB/Images/background.jpg'), b'\xff\xd8image')
+
+    def test_remote_image_placeholder_suffix_is_removed(self):
+        clean = 'https://res.weread.qq.com/wrepub/example.png'
+        page = '<html><body><img src="' + clean + '&amp;xxxxxxxx"/></body></html>'
+        with patch.object(w, 'read', return_value=page.encode()), \
+                patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+            path = w.export(self.book, self.output)
+        fetch.assert_called_once_with(clean, timeout=15)
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/pictures/example.png'), PNG)
+            self.assertNotIn(b'https://', z.read('EPUB/Text/1.html'))
+
+    def test_local_image_url_pointer_embeds_real_bytes_and_media_type(self):
+        url = 'https://res.weread.qq.com/wrepub/epub_1_1'
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body><img src="../Images/picture.png"/></body></html>'
+            return url.encode()
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+            path = w.export(self.book, self.output)
+        fetch.assert_called_once_with(url, timeout=15)
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/Images/picture.png'), PNG)
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="Images/picture.png"]').get('media-type'), 'image/png')
+
+    def test_remote_image_without_extension_has_explicit_media_type(self):
+        url = 'https://res.weread.qq.com/wrepub/epub_1_1'
+        page = ('<html><body><img src="' + url + '"/></body></html>').encode()
+        with patch.object(w, 'read', return_value=page), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="pictures/epub_1_1"]').get('media-type'), 'image/png')
+
+    def test_local_image_media_type_uses_bytes_instead_of_extension(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body><img src="../Images/picture.jpg"/></body></html>'
+            return PNG
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="Images/picture.jpg"]').get('media-type'), 'image/png')
+
+    def test_image_pointer_cannot_fetch_an_unrelated_host(self):
+        def read(_, path):
+            return (b'<html><body><img src="../Images/picture.png"/></body></html>'
+                    if path.endswith('.html') else b'https://example.com/image.png')
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen') as fetch, self.assertRaises(ValueError):
+            w.export(self.book, self.output)
+        fetch.assert_not_called()
 
     def test_txt_chapters_export_to_xhtml_with_a_complete_toc(self):
         self.book.format = 'txt'
@@ -178,6 +370,24 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(cover.find('.//{*}img').get('src'), '../_weread/cover.png')
             self.assertEqual(len(opf.findall('.//{*}itemref')), 1)
 
+    def test_catalogue_cover_replaces_missing_or_remote_cover_images(self):
+        self.book.cover = 'https://example.com/real-cover.png'
+        for name, ref in [('cover.xhtml', '../Images/missing.jpg'),
+                          ('frontcover.xhtml', 'https://res.weread.qq.com/wrepub/missing.jpg')]:
+            with self.subTest(name=name):
+                self.book.chapters = [('封面', ['Text/' + name])]
+                def read(_, path):
+                    if path.endswith('.xhtml'):
+                        return ('<html><body><img src="' + ref + '"/></body></html>').encode()
+                    raise FileNotFoundError(path)
+                with patch.object(w, 'read', read), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+                    path = w.export(self.book, self.output)
+                fetch.assert_called_once_with(self.book.cover, timeout=15)
+                with ZipFile(path) as z:
+                    opf = ET.fromstring(z.read('EPUB/content.opf'))
+                    self.assertEqual(len(opf.findall('.//{*}itemref')), 1)
+                    self.assertIn(b'../_weread/cover.png', z.read('EPUB/Text/' + name))
+
     def test_invalid_cover_cannot_publish_a_successful_export(self):
         self.book.cover = 'https://example.com/bad.png'
         with patch.object(w, 'read', return_value=b'<html><body>Body</body></html>'), \
@@ -234,6 +444,18 @@ class CryptoTest(unittest.TestCase):
         self.assertEqual(''.join(dom.itertext()), 'A\xa0B')
         with self.assertRaises(ValueError):
             w.parse_xhtml(b'<html><img data-w="1" data-w="2"/></html>')
+
+    def test_orphan_repair_does_not_change_comments_or_cdata(self):
+        dom, count = w.parse_xhtml(b'<html><body>A</span><p><![CDATA[</span>&nbsp;]]></p><!-- </span> --><img data-w="1" data-w="1"/></body></html>')
+        self.assertEqual(''.join(dom.itertext()), 'A</span>&nbsp;')
+        self.assertEqual(count, 1)
+
+    def test_bare_ampersands_preserve_text_and_attributes(self):
+        dom, _ = w.parse_xhtml(b'<html><body><p>Eggs & Bread</p><a href="?a=1&b=2">Link</a><p><![CDATA[& raw]]></p></body></html>')
+        self.assertEqual(''.join(dom.itertext()), 'Eggs & BreadLink& raw')
+        self.assertEqual(dom.find('.//a').get('href'), '?a=1&b=2')
+        with self.assertRaises(ET.ParseError):
+            w.parse_xhtml(b'<html>&unknown;</html>')
 
 
 if __name__ == '__main__':

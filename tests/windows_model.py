@@ -166,7 +166,7 @@ class ModelTest(unittest.TestCase):
 
     def test_export_warnings_survive_refresh_and_reopening(self):
         book = fixture(2)
-        warnings = ['版权页背景图缺失，已使用默认背景']
+        warnings = ['版权页背景引用失效，已使用默认背景']
         self.model.destination['exports'][book.id]['warnings'] = warnings
         self.model._accept_scan([book])
         self.assertIn(warnings[0], self.model.detail(book))

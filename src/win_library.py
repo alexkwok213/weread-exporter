@@ -377,7 +377,19 @@ def make_epub(book, source):
                 target = 'pictures/' + posixpath.basename(url.path)
             else:
                 target = key
-                data = source.get(key)
+                try:
+                    data = source.get(key)
+                except FileNotFoundError as missing:
+                    if not key.endswith('.css'):
+                        raise
+                    try:
+                        source.get('Text/ErrLossFileSourcePre.html')
+                    except FileNotFoundError:
+                        raise missing
+                    data = b''
+                    message = '原缓存缺少样式文件，已使用阅读器默认排版'
+                    if message not in book.warnings:
+                        book.warnings = book.warnings + [message]
                 if data.startswith(b'https://'):
                     data, media_type = fetch_picture(data.decode('utf-8').strip())
             uid = 'asset%d' % len(assets)
@@ -432,7 +444,7 @@ def make_epub(book, source):
             try:
                 source.get(local_path(folder, url.path))
             except FileNotFoundError:
-                message = '版权页背景图缺失，已使用默认背景'
+                message = '版权页背景引用失效，已使用默认背景'
                 if message not in book.warnings:
                     book.warnings = book.warnings + [message]
                 return match[1] + 'none'
@@ -471,6 +483,14 @@ def make_epub(book, source):
                     for value in node.get('class', '').split()}
     has_scripts = any(isinstance(node.tag, str) and etree.QName(node).localname == 'script'
                       for dom in documents.values() for node in dom.iter())
+    anchors = {}
+    for path, dom in documents.items():
+        for node in dom.iter():
+            if not isinstance(node.tag, str):
+                continue
+            for value in (node.get('id'), node.get('name') if etree.QName(node).localname == 'a' else None):
+                if value:
+                    anchors.setdefault(value, set()).add(path)
     for title, files in book.chapters:
         for path in files:
             if path in pages:
@@ -485,6 +505,15 @@ def make_epub(book, source):
                 if not isinstance(node.tag, str):
                     continue
                 tag = etree.QName(node).localname
+                if tag == 'a':
+                    url = urlsplit(node.get('href', ''))
+                    if not url.scheme and not url.netloc and url.fragment and (
+                            not url.path or url.path.lower().endswith(('.html', '.xhtml', '.htm'))):
+                        target = local_path(folder, url.path) if url.path else path
+                        choices = anchors.get(unquote(url.fragment), set())
+                        if target not in choices and len(choices) == 1:
+                            target = posixpath.relpath(next(iter(choices)), folder or '.')
+                            node.set('href', url._replace(path=target).geturl())
                 if 'style' in node.attrib:
                     style = node.get('style')
                     if tag == 'body' and posixpath.basename(path).lower() in ('copyright.xhtml', 'copyright.html'):

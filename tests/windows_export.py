@@ -139,6 +139,21 @@ class ExportTest(unittest.TestCase):
         with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
             w.export(self.book, self.output)
 
+    def test_renamed_chapters_relink_unique_footnote_anchors(self):
+        self.book.chapters.append(('Notes', ['Text/2.html']))
+        def read(_, path):
+            if path.endswith('1.html'):
+                return b'<html><body><a id="back" href="part0005.html#note">Reference</a></body></html>'
+            return b'<html><body><p id="note">Note text</p><a href="part0001.html#back">Back</a></body></html>'
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            first = ET.fromstring(z.read('EPUB/Text/1.html'))
+            second = ET.fromstring(z.read('EPUB/Text/2.html'))
+            self.assertEqual(first.find('.//a').get('href'), '2.html#note')
+            self.assertEqual(second.find('.//a').get('href'), '1.html#back')
+            self.assertEqual(second.find('.//p').text, 'Note text')
+
     def test_missing_copyright_body_background_is_reported_with_complete_text(self):
         self.book.chapters = [('版权页', ['Text/copyright.xhtml'])]
         def read(_, path):
@@ -147,7 +162,7 @@ class ExportTest(unittest.TestCase):
             raise FileNotFoundError(path)
         with patch.object(w, 'read', read):
             path = w.export(self.book, self.output)
-        self.assertEqual(self.book.warnings, ['版权页背景图缺失，已使用默认背景'])
+        self.assertEqual(self.book.warnings, ['版权页背景引用失效，已使用默认背景'])
         with ZipFile(path) as z:
             dom = ET.fromstring(z.read('EPUB/Text/copyright.xhtml'))
             self.assertEqual(''.join(dom.find('.//body').itertext()), 'Copyright text')
@@ -161,6 +176,29 @@ class ExportTest(unittest.TestCase):
         with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
             w.export(self.book, self.output)
         self.assertEqual(self.book.warnings, [])
+
+    def test_client_missing_source_notice_allows_stylesheet_fallback_with_warning(self):
+        def read(_, path):
+            if path.endswith('Text/ErrLossFileSourcePre.html'):
+                return b'<html><body>Client source notice</body></html>'
+            if path.endswith('.html'):
+                return b'<html><head><link href="../style.css"/></head><body>All body text</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, ['原缓存缺少样式文件，已使用阅读器默认排版'])
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/style.css'), b'')
+            self.assertIn(b'All body text', z.read('EPUB/Text/1.html'))
+
+    def test_missing_stylesheet_without_client_source_notice_is_still_blocked(self):
+        def read(_, path):
+            if path.endswith('Text/1.html'):
+                return b'<html><head><link href="../style.css"/></head><body>Body</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
 
     def test_scripts_and_complex_selectors_keep_missing_images_strict(self):
         for selector, script in [('.unused,\n.used', ''), ('.used\n.unused', ''),

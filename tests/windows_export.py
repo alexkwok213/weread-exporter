@@ -1,5 +1,6 @@
 """Windows regression tests. Run from the project root with the Windows dependencies."""
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 import base64
 from pathlib import Path
 import sys
@@ -121,6 +122,18 @@ class ExportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '下载内容发生变化'):
                 w.export(self.book, self.output)
         self.assertFalse(list(self.output.iterdir()))
+
+    def test_concurrent_same_title_exports_preserve_all_files(self):
+        books = [w.Book(f'/data/12345678/books/{n}/0/', '同名书籍', '作者', self.book.chapters, '')
+                 for n in range(3)]
+        page = b'<html><body><p>Concurrent export</p></body></html>'
+        with patch.object(w, 'read', return_value=page), ThreadPoolExecutor(max_workers=3) as pool:
+            paths = list(pool.map(lambda book: w.export(book, self.output), books))
+        self.assertEqual(len(set(paths)), 3)
+        for path in paths:
+            with ZipFile(path) as z:
+                self.assertIsNone(z.testzip())
+                self.assertIn(b'Concurrent export', z.read('EPUB/Text/1.html'))
 
     def test_asset_paths_stay_in_book(self):
         self.assertEqual(w.local_path('Text', '../Images/a.jpg'), 'Images/a.jpg')

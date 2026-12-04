@@ -191,7 +191,7 @@ class Chapter(epub.EpubHtml):
         return self.content
 
 
-def make_epub(volume, book, source):
+def make_epub(book, source):
     if book.issue:
         raise ValueError(book.issue)
     result = epub.EpubBook()
@@ -293,7 +293,7 @@ def export(book, output):
         before = content_fingerprint(source, book)
         if book.fingerprint and before != book.fingerprint:
             raise ValueError('下载内容发生变化，请刷新后重试')
-        result = make_epub(volume, book, source)
+        result = make_epub(book, source)
     with library() as volume:
         if content_fingerprint(BookFiles(volume, book.root), book) != before:
             raise ValueError('下载内容发生变化，已取消本次导出，稍后将重试')

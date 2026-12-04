@@ -1,5 +1,6 @@
 """Decode Android WeRead .res containers belonging to the current local account."""
 import io
+from functools import lru_cache
 import struct
 from zipfile import ZipFile
 
@@ -23,6 +24,13 @@ REMAP = bytes.fromhex(
 
 def decode_package(blob, account):
     """Return ZIP members after AES password unwrapping and ZipCrypto CRC checks."""
+    return _decode_package(bytes(blob), account).copy()
+
+
+@lru_cache(maxsize=128)
+def _decode_package(blob, account):
+    # Repeated 15-second scans reuse verified segments only when every source
+    # byte and the account match. Nothing is written outside the export folder.
     if len(blob) < 12 or blob[:4] != b'\xa3\x44\xfe\x40':
         raise ValueError('分段包头无效')
     count = struct.unpack_from('>I', blob, 4)[0]

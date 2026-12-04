@@ -102,6 +102,26 @@ class ExportTest(unittest.TestCase):
         with ZipFile(path) as z:
             self.assertEqual(z.read('EPUB/Images/background.jpg'), b'\xff\xd8image')
 
+    def test_txt_chapters_export_to_xhtml_with_a_complete_toc(self):
+        self.book.format = 'txt'
+        self.book.chapters = [('第一章', ['123_1_o']), ('第二章', ['123_2_o'])]
+        text = '正文 & <原样保留>\r\n第二段'
+        with patch.object(w, 'read', return_value=text.encode('utf-8')):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            for n in (1, 2):
+                dom = ET.fromstring(z.read(f'EPUB/123_{n}_o.xhtml'))
+                self.assertEqual(dom.find('.//{*}pre').text, text.replace('\r\n', '\n'))
+            nav = ET.fromstring(z.read('EPUB/nav.xhtml'))
+            self.assertEqual([a.get('href') for a in nav.findall('.//{*}a')], ['123_1_o.xhtml', '123_2_o.xhtml'])
+
+    def test_changed_source_does_not_publish_an_outdated_export(self):
+        self.book.fingerprint = 'older source'
+        with patch.object(w, 'read', return_value=b'<html><body>Updated</body></html>'):
+            with self.assertRaisesRegex(ValueError, '下载内容发生变化'):
+                w.export(self.book, self.output)
+        self.assertFalse(list(self.output.iterdir()))
+
     def test_asset_paths_stay_in_book(self):
         self.assertEqual(w.local_path('Text', '../Images/a.jpg'), 'Images/a.jpg')
         for ref in ('../../outside', '/outside', '%2e%2e/%2e%2e/outside', 'D:/x', '..\\x'):

@@ -74,6 +74,28 @@ class ExportTest(unittest.TestCase):
             w.export(self.book, self.output)
         self.assertFalse(list(self.output.iterdir()))
 
+    def test_internal_named_entities_become_standalone_xhtml(self):
+        page = '<!DOCTYPE html [<!ENTITY nbsp "&#160;">]><html><head><title>Title</title></head><body>A&nbsp;B</body></html>'
+        with patch.object(w, 'read', return_value=page.encode()):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/1.html'))
+            self.assertEqual(dom.find('.//body').text, 'A\u00a0B')
+
+    def test_missing_list_marker_uses_css_fallback(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body><ul><li>Text</li></ul></body></html>'
+            if path.endswith('.css'):
+                return b'ul {list-style-type: disc; list-style-image: url(../Images/list.png)}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            css = z.read('EPUB/Styles/main.css')
+            self.assertIn(b'list-style-image: none', css)
+            self.assertIn(b'list-style-type: disc', css)
+
     def test_batch_skips_unavailable_and_continues_after_failure(self):
         unavailable = w.Book('/books/2/0/', '未下载', '', [], '无正文')
         other = w.Book('/books/3/0/', '另一本', '', self.book.chapters, '')

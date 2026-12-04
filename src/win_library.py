@@ -1,5 +1,5 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import io
@@ -10,6 +10,7 @@ import re
 import sqlite3
 import stat
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlsplit
 from urllib.request import urlopen
@@ -120,52 +121,109 @@ def content_fingerprint(source, book):
     return digest.hexdigest()
 
 
-def catalogue(volume, account, db):
+def catalogue(volume, account, db, book_ids=None):
     folder = account + '/books'
     for bid in entries(volume, folder):
-        if not re.fullmatch(r'[\w-]+', bid):
+        if not re.fullmatch(r'[\w-]+', bid) or (book_ids is not None and bid not in book_ids):
             continue
         row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus,cover FROM Book WHERE bookId=?', (bid,)).fetchone()
         if not row:
             continue
-        title, author, total, kind, offline, cover = row
-        root = folder + '/' + bid + '/0/'
-        chapters = []
-        issue = ''
-        found, expected = 0, 0
-        digest = hashlib.sha256()
-        if kind not in ('epub', 'txt'):
-            issue = '未支持的格式 ' + str(kind)
+        try:
+            yield inspect_book(volume, folder, bid, row, db)
+        except (ValueError, TypeError, OSError, RuntimeError, BadZipFile) as exc:
+            issue = '缓存读取失败 ' + str(exc)
+            fingerprint = hashlib.sha256((bid + issue).encode()).hexdigest()
+            yield Book(folder + '/' + bid + '/0/', row[0] or bid, row[1] or '',
+                       [], issue, fingerprint, format=row[3] or '', cover=row[5] or '')
+
+
+def inspect_book(volume, folder, bid, row, db):
+    title, author, total, kind, offline, cover = row
+    root = folder + '/' + bid + '/0/'
+    chapters = []
+    issue = ''
+    found, expected = 0, 0
+    digest = hashlib.sha256()
+    if kind not in ('epub', 'txt'):
+        issue = '未支持的格式 ' + str(kind)
+    else:
+        for name, files, uid in db.execute('SELECT title,files,chapterUid FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
+            paths = ([f'{bid}_{uid}_o'] if kind == 'txt' else
+                     [local_path('', f) for f in json.loads(files or '[]')])
+            chapters.append((name or '正文', paths))
+        if not chapters or (total and len(chapters) != total) or any(not paths for _, paths in chapters):
+            issue = '章节索引不完整'
         else:
-            for name, files, uid in db.execute('SELECT title,files,chapterUid FROM Chapter WHERE bookId=? ORDER BY chapterIdx', (bid,)):
-                paths = ([f'{bid}_{uid}_o'] if kind == 'txt' else
-                         [local_path('', f) for f in json.loads(files or '[]')])
-                chapters.append((name or '正文', paths))
-            if not chapters or (total and len(chapters) != total) or any(not paths for _, paths in chapters):
-                issue = '章节索引不完整'
+            paths = {f for _, files in chapters for f in files}
+            expected = len(paths)
+            found = 0
+            try:
+                source = BookFiles(volume, root)
+                digest.update(source.digest.digest())
+                for path in sorted(paths):
+                    try:
+                        blob = source.get(path)
+                        if blob:
+                            found += 1
+                        digest.update(path.encode() + hashlib.sha256(blob).digest())
+                    except FileNotFoundError:
+                        pass
+                if found < len(paths):
+                    state = '已离线' if offline == 2 else '缓存不完整'
+                    issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
+            except (ValueError, RuntimeError, BadZipFile) as exc:
+                issue = '缓存校验失败 ' + str(exc)
+    digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
+    return Book(root, title or bid, author or '', chapters, issue,
+               digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+
+
+@contextmanager
+def catalogue_snapshot(account):
+    last_error = None
+    for attempt in range(4):
+        with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
+            try:
+                with library() as volume:
+                    available = entries(volume, account)
+                    main = read(volume, account + '/WRReader')
+                    (Path(tmp) / 'WRReader').write_bytes(main)
+                    if 'WRReader-wal' in available:
+                        (Path(tmp) / 'WRReader-wal').write_bytes(read(volume, account + '/WRReader-wal'))
+            except OSError as exc:
+                last_error = exc
             else:
-                paths = {f for _, files in chapters for f in files}
-                expected = len(paths)
-                found = 0
-                try:
-                    source = BookFiles(volume, root)
-                    digest.update(source.digest.digest())
-                    for path in sorted(paths):
-                        try:
-                            blob = source.get(path)
-                            if blob:
-                                found += 1
-                            digest.update(path.encode() + hashlib.sha256(blob).digest())
-                        except FileNotFoundError:
-                            pass
-                    if found < len(paths):
-                        state = '已离线' if offline == 2 else '缓存不完整'
-                        issue = f'{state} · 可读正文 {found}/{len(paths)}，无法整本导出'
-                except (ValueError, RuntimeError, BadZipFile) as exc:
-                    issue = '缓存校验失败 ' + str(exc)
-        digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
-        yield Book(root, title or bid, author or '', chapters, issue,
-                   digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+                # A live ext4 inode can expose a stale WAL length during a
+                # checkpoint. Prefer WAL recovery, then a separately validated
+                # committed database. Neither path writes to the source.
+                for checkpoint_only in (False, True):
+                    db = None
+                    try:
+                        if checkpoint_only:
+                            path = Path(tmp) / 'checkpoint.db'
+                            path.write_bytes(main)
+                            db = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
+                        else:
+                            db = sqlite3.connect(Path(tmp) / 'WRReader')
+                        # The client's FTS tables use its private "tag"
+                        # tokenizer. Check the catalogue tables we actually use.
+                        for table in ('Book', 'Chapter', 'ShelfItem'):
+                            if db.execute('PRAGMA quick_check(' + table + ')').fetchone()[0] != 'ok':
+                                raise sqlite3.DatabaseError('目录快照校验失败')
+                    except (OSError, sqlite3.DatabaseError) as exc:
+                        last_error = exc
+                        if db is not None:
+                            db.close()
+                        continue
+                    try:
+                        yield db
+                    finally:
+                        db.close()
+                    return
+        if attempt < 3:
+            time.sleep(0.25 * (attempt + 1))
+    raise sqlite3.DatabaseError('微信读书目录正在更新，请稍后刷新') from last_error
 
 
 def scan():
@@ -177,13 +235,9 @@ def scan():
             account = DATABASES + '/' + uid
             if 'books' not in entries(volume, account):
                 continue
-            # SQLite can replay the WAL on the temporary copy only.
-            with tempfile.TemporaryDirectory() as tmp:
-                for name in ('WRReader', 'WRReader-wal'):
-                    if name in entries(volume, account):
-                        (Path(tmp) / name).write_bytes(read(volume, account + '/' + name))
-                with closing(sqlite3.connect(Path(tmp) / 'WRReader')) as db:
-                    books.extend(catalogue(volume, account, db))
+            # SQLite can replay the WAL on a validated temporary copy only.
+            with catalogue_snapshot(account) as db:
+                books.extend(catalogue(volume, account, db))
     return sorted(books, key=lambda b: (bool(b.issue), b.title))
 
 
@@ -292,8 +346,16 @@ def make_epub(book, source):
         return posixpath.relpath(assets[key], folder or '.') + suffix
 
     def stylesheet(css, folder):
-        css = re.sub(r'url\(\s*([\x22\x27]?)(.*?)\1\s*\)',
-                     lambda m: 'url("' + resource(m[2], folder) + '")', css)
+        def css_url(match):
+            prefix = match[1] or ''
+            try:
+                return prefix + 'url("' + resource(match[3], folder) + '")'
+            except FileNotFoundError:
+                if prefix:
+                    return prefix + 'none'  # CSS falls back to list-style-type.
+                raise
+        css = re.sub(r'(list-style-image\s*:\s*)?url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
+                     css_url, css, flags=re.IGNORECASE)
         return re.sub(r'(@import\s+)([\x22\x27])(.*?)\2',
                       lambda m: m[1] + '"' + resource(m[3], folder) + '"', css)
 
@@ -315,6 +377,9 @@ def make_epub(book, source):
             else:
                 try:
                     dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
+                    if any(isinstance(node, etree._Entity) for node in dom.iter()):
+                        normalized, _ = parse_xhtml(blob)
+                        dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
                 except etree.XMLSyntaxError:
                     normalized, _ = parse_xhtml(blob)
                     dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))

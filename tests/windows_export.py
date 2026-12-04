@@ -279,6 +279,17 @@ class ExportTest(unittest.TestCase):
             opf = ET.fromstring(z.read('EPUB/content.opf'))
             self.assertEqual(opf.find('.//{*}item[@href="pictures/epub_1_1"]').get('media-type'), 'image/png')
 
+    def test_local_image_media_type_uses_bytes_instead_of_extension(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body><img src="../Images/picture.jpg"/></body></html>'
+            return PNG
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="Images/picture.jpg"]').get('media-type'), 'image/png')
+
     def test_image_pointer_cannot_fetch_an_unrelated_host(self):
         def read(_, path):
             return (b'<html><body><img src="../Images/picture.png"/></body></html>'

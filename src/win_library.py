@@ -347,19 +347,25 @@ def make_epub(book, source):
     assets = {}
     pages = {}
 
+    def picture_type(data):
+        for signature, media in ((b'\xff\xd8', 'image/jpeg'), (b'\x89PNG', 'image/png'),
+                                  (b'GIF8', 'image/gif')):
+            if data.startswith(signature):
+                return media
+        if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+            return 'image/webp'
+        return ''
+
     def fetch_picture(url):
         url = re.sub(r'&x+$', '', url)
         if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', url):
             raise ValueError('不支持的外部资源 ' + url)
         with urlopen(url, timeout=15) as response:
             data = response.read()
-        for signature, media in ((b'\xff\xd8', 'image/jpeg'), (b'\x89PNG', 'image/png'),
-                                  (b'GIF8', 'image/gif')):
-            if data.startswith(signature):
-                return data, media
-        if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
-            return data, 'image/webp'
-        raise ValueError('配图无效 ' + url)
+        media = picture_type(data)
+        if not media:
+            raise ValueError('配图无效 ' + url)
+        return data, media
 
     def resource(ref, folder):
         if ref.startswith(('data:', '#')):
@@ -396,6 +402,8 @@ def make_epub(book, source):
             assets[key] = target
             if target.endswith('.css'):
                 data = stylesheet(data.decode('utf-8-sig'), posixpath.dirname(target)).encode('utf-8')
+            elif not media_type:
+                media_type = picture_type(data)
             result.add_item(epub.EpubItem(uid=uid, file_name=target, media_type=media_type, content=data))
         suffix = '#' + url.fragment if url.fragment and not remote else ''
         return posixpath.relpath(assets[key], folder or '.') + suffix

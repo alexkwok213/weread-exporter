@@ -1,6 +1,6 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import json
@@ -26,6 +26,7 @@ from win_crypto import decode_package
 from xhtml_compat import parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
+_catalogue_cache = {}
 
 
 def find_disk():
@@ -86,9 +87,10 @@ def local_path(folder, ref):
 
 
 class BookFiles:
-    def __init__(self, volume, root):
+    def __init__(self, volume, root, decode=True):
         self.volume, self.root = volume, root
         self.decoded = {}
+        self.packages = []
         self.digest = hashlib.sha256()
         folder = root.removesuffix('/0/')
         account = root.rstrip('/').split('/')[-4]
@@ -99,15 +101,23 @@ class BookFiles:
             if name.endswith('.res') and stat.S_ISREG(volume.inode_at(path).i_mode):
                 blob = read(volume, path)
                 self.digest.update(name.encode() + hashlib.sha256(blob).digest())
-                for member, data in decode_package(blob, account).items():
-                    relative = local_path('', member)
-                    if relative == 'info.txt':
-                        continue  # Each segment has its own chapter metadata.
-                    if relative in self.decoded and self.decoded[relative] != data:
-                        raise ValueError('分段包文件版本不一致 ' + relative)
-                    self.decoded[relative] = data
+                self.packages.append((blob, account))
+        if decode:
+            self.decode()
+
+    def decode(self):
+        for blob, account in self.packages:
+            for member, data in decode_package(blob, account).items():
+                relative = local_path('', member)
+                if relative == 'info.txt':
+                    continue  # Each segment has its own chapter metadata.
+                if relative in self.decoded and self.decoded[relative] != data:
+                    raise ValueError('分段包文件版本不一致 ' + relative)
+                self.decoded[relative] = data
+        self.packages.clear()
 
     def get(self, path):
+        self.decode()
         if path in self.decoded:
             return self.decoded[path]
         return read(self.volume, self.root + path)
@@ -145,6 +155,7 @@ def inspect_book(volume, folder, bid, row, db):
     issue = ''
     found, expected = 0, 0
     digest = hashlib.sha256()
+    cache_key = None
     if kind not in ('epub', 'txt'):
         issue = '未支持的格式 ' + str(kind)
     else:
@@ -159,7 +170,11 @@ def inspect_book(volume, folder, bid, row, db):
             expected = len(paths)
             found = 0
             try:
-                source = BookFiles(volume, root)
+                source = BookFiles(volume, root, decode=False)
+                cache_key = (root, source.digest.digest(), json.dumps([row, chapters], ensure_ascii=False))
+                cached = _catalogue_cache.get(cache_key)
+                if cached is not None:
+                    return replace(cached)
                 digest.update(source.digest.digest())
                 for path in sorted(paths):
                     try:
@@ -175,8 +190,15 @@ def inspect_book(volume, folder, bid, row, db):
             except (ValueError, RuntimeError, BadZipFile) as exc:
                 issue = '缓存校验失败 ' + str(exc)
     digest.update(json.dumps([title or bid, author or '', chapters, issue], ensure_ascii=False).encode())
-    return Book(root, title or bid, author or '', chapters, issue,
-               digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+    book = Book(root, title or bid, author or '', chapters, issue,
+                digest.hexdigest(), found, expected, format=kind, cover=cover or '')
+    # Reuse only fully verified encrypted chapters. Every scan still hashes the
+    # actual archive bytes and catalogue metadata, and export verifies again.
+    if book.ready and cache_key is not None and paths <= source.decoded.keys():
+        _catalogue_cache[cache_key] = replace(book)
+        if len(_catalogue_cache) > 512:
+            _catalogue_cache.pop(next(iter(_catalogue_cache)), None)
+    return book
 
 
 @contextmanager
@@ -346,6 +368,28 @@ def make_epub(book, source):
         return posixpath.relpath(assets[key], folder or '.') + suffix
 
     def stylesheet(css, folder):
+        # A missing image in a simple class unused by every chapter is inert.
+        # Keep complex selectors and scripted books strict, as in the Mac app.
+        if not has_scripts:
+            masked = re.sub(r"""/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                            lambda m: ' ' * len(m[0]), css)
+            removals = []
+            for rule in re.finditer(r'([^{}]+)\{([^{}]*)\}', masked):
+                selector = re.fullmatch(r'\s*\.([A-Za-z_][\w-]*)\s*', rule[1])
+                if selector is None or selector[1] in used_classes:
+                    continue
+                declarations = css[rule.start(2):rule.end(2)]
+                for link in re.findall(r'''url\(\s*["']?([^)"']+?)\s*["']?\s*\)''', declarations):
+                    url = urlsplit(link)
+                    if not url.path or url.scheme or url.netloc:
+                        continue
+                    try:
+                        source.get(local_path(folder, url.path))
+                    except FileNotFoundError:
+                        removals.append((rule.start(), rule.end()))
+                        break
+            for start, end in reversed(removals):
+                css = css[:start] + css[end:]
         def css_url(match):
             prefix = match[1] or ''
             try:
@@ -354,14 +398,15 @@ def make_epub(book, source):
                 if prefix:
                     return prefix + 'none'  # CSS falls back to list-style-type.
                 raise
-        css = re.sub(r'(list-style-image\s*:\s*)?url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
+        css = re.sub(r'((?<![\w-])list-style-image\s*:\s*)?url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
                      css_url, css, flags=re.IGNORECASE)
         return re.sub(r'(@import\s+)([\x22\x27])(.*?)\2',
                       lambda m: m[1] + '"' + resource(m[3], folder) + '"', css)
 
+    documents = {}
     for title, files in book.chapters:
         for path in files:
-            if path in pages:
+            if path in documents:
                 continue
             blob = source.get(path)
             if book.format == 'txt':
@@ -383,6 +428,16 @@ def make_epub(book, source):
                 except etree.XMLSyntaxError:
                     normalized, _ = parse_xhtml(blob)
                     dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
+            documents[path] = dom
+    used_classes = {value for dom in documents.values() for node in dom.iter()
+                    for value in node.get('class', '').split()}
+    has_scripts = any(isinstance(node.tag, str) and etree.QName(node).localname == 'script'
+                      for dom in documents.values() for node in dom.iter())
+    for title, files in book.chapters:
+        for path in files:
+            if path in pages:
+                continue
+            dom = documents[path]
             folder = posixpath.dirname(path)
             for node in dom.iter():
                 if not isinstance(node.tag, str):

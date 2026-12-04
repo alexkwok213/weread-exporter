@@ -5,8 +5,10 @@ import hashlib
 import sqlite3
 import sys
 import tempfile
+import stat
 import unittest
 from unittest.mock import patch, Mock
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import win_library as w
@@ -79,6 +81,7 @@ class CatalogueIsolationTest(unittest.TestCase):
                          "INSERT INTO Chapter VALUES('good','章节','[\"Text/1.xhtml\"]',1,1);")
         source = Mock()
         source.digest = hashlib.sha256()
+        source.decoded = {}
         source.get.return_value = b'<html><body>test</body></html>'
         with patch.object(w, 'entries', return_value=['bad', 'good']), \
                 patch.object(w, 'BookFiles', return_value=source):
@@ -87,3 +90,53 @@ class CatalogueIsolationTest(unittest.TestCase):
         self.assertIn('缓存读取失败', books[0].issue)
         self.assertTrue(books[1].ready)
         self.assertEqual(books[1].downloaded, 1)
+
+
+class CatalogueCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.executescript('CREATE TABLE Chapter(bookId TEXT,title TEXT,files TEXT,chapterUid INTEGER,chapterIdx INTEGER); '
+                              "INSERT INTO Chapter VALUES('1','章节','[\"Text/1.xhtml\"]',1,1);")
+        self.row = ('书名', '作者', 1, 'epub', 2, '')
+        self.volume = SimpleNamespace(inode_at=lambda _: SimpleNamespace(i_mode=stat.S_IFREG))
+        item = patch.dict(w._catalogue_cache, clear=True)
+        item.start()
+        self.addCleanup(item.stop)
+
+    def inspect(self, row=None):
+        return w.inspect_book(self.volume, '/data/12345678/books', '1', row or self.row, self.db)
+
+    def test_unchanged_verified_archives_skip_repeated_decryption(self):
+        with patch.object(w, 'entries', return_value=['segment.res']), \
+                patch.object(w, 'read', return_value=b'archive') as read, \
+                patch.object(w, 'decode_package', return_value={'Text/1.xhtml': b'body'}) as decode:
+            first = self.inspect()
+            first.exported, first.epub = True, 'saved.epub'
+            again = self.inspect()
+            self.assertEqual(again.fingerprint, first.fingerprint)
+            self.assertFalse(again.exported)
+            self.assertEqual(again.epub, '')
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual(read.call_count, 2)
+            read.return_value = b'updated archive'
+            decode.return_value = {'Text/1.xhtml': b'updated body'}
+            updated = self.inspect()
+            self.assertNotEqual(updated.fingerprint, first.fingerprint)
+            self.assertEqual(decode.call_count, 2)
+
+    def test_catalogue_changes_invalidate_verified_archive_cache(self):
+        with patch.object(w, 'entries', return_value=['segment.res']), \
+                patch.object(w, 'read', return_value=b'archive'), \
+                patch.object(w, 'decode_package', return_value={'Text/1.xhtml': b'body'}):
+            first = self.inspect()
+            changed = self.inspect(('新书名',) + self.row[1:])
+        self.assertEqual(changed.title, '新书名')
+        self.assertNotEqual(changed.fingerprint, first.fingerprint)
+
+    def test_unpacked_chapters_are_checked_on_every_scan(self):
+        with patch.object(w, 'entries', return_value=[]), \
+                patch.object(w, 'read', side_effect=[b'first', b'changed']):
+            first, changed = self.inspect(), self.inspect()
+        self.assertNotEqual(first.fingerprint, changed.fingerprint)
+        self.assertEqual(len(w._catalogue_cache), 0)

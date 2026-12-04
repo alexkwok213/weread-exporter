@@ -96,6 +96,46 @@ class ExportTest(unittest.TestCase):
             self.assertIn(b'list-style-image: none', css)
             self.assertIn(b'list-style-type: disc', css)
 
+    def test_unused_simple_class_with_missing_background_is_removed(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body class="used">Text</body></html>'
+            if path.endswith('.css'):
+                return b'/* comment */ .unused {background:url(../Images/missing.jpg)} .used {color:red}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            css = z.read('EPUB/Styles/main.css')
+            self.assertNotIn(b'missing.jpg', css)
+            self.assertIn(b'.used {color:red}', css)
+
+    def test_class_used_in_later_chapter_keeps_missing_image_strict(self):
+        self.book.chapters.append(('Later', ['Text/2.html']))
+        def read(_, path):
+            if path.endswith('1.html'):
+                return b'<html><head><link href="../Styles/main.css"/></head><body>First</body></html>'
+            if path.endswith('2.html'):
+                return b'<html><body class="later">Later</body></html>'
+            if path.endswith('.css'):
+                return b'.later {background:url(../Images/missing.jpg)}'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+
+    def test_scripts_and_complex_selectors_keep_missing_images_strict(self):
+        for selector, script in [('.unused,\n.used', ''), ('.used\n.unused', ''),
+                                 ('.unused', '<script>run()</script>')]:
+            with self.subTest(selector=selector, script=script):
+                def read(_, path):
+                    if path.endswith('.html'):
+                        return ('<html><head><link href="../Styles/main.css"/></head><body class="used">' + script + '</body></html>').encode()
+                    if path.endswith('.css'):
+                        return (selector + ' {background:url(../Images/missing.jpg)}').encode()
+                    raise FileNotFoundError(path)
+                with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+                    w.export(self.book, self.output)
+
     def test_batch_skips_unavailable_and_continues_after_failure(self):
         unavailable = w.Book('/books/2/0/', '未下载', '', [], '无正文')
         other = w.Book('/books/3/0/', '另一本', '', self.book.chapters, '')

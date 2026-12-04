@@ -1,6 +1,6 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import io
 import json
@@ -70,6 +70,7 @@ class Book:
     source_cached: bool = True
     format: str = 'epub'
     cover: str = ''
+    warnings: list = field(default_factory=list)
 
     @property
     def id(self):
@@ -423,6 +424,22 @@ def make_epub(book, source):
         return re.sub(r'(@import\s+)([\x22\x27])(.*?)\2',
                       lambda m: m[1] + '"' + resource(m[3], folder) + '"', css)
 
+    def copyright_background(css, folder):
+        def fallback(match):
+            url = urlsplit(match[3])
+            if url.scheme or url.netloc:
+                return match[0]
+            try:
+                source.get(local_path(folder, url.path))
+            except FileNotFoundError:
+                message = '版权页背景图缺失，已使用默认背景'
+                if message not in book.warnings:
+                    book.warnings = book.warnings + [message]
+                return match[1] + 'none'
+            return match[0]
+        return re.sub(r'((?<![\w-])background-image\s*:\s*)url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
+                      fallback, css, flags=re.IGNORECASE)
+
     documents = {}
     for title, files in book.chapters:
         for path in files:
@@ -469,7 +486,10 @@ def make_epub(book, source):
                     continue
                 tag = etree.QName(node).localname
                 if 'style' in node.attrib:
-                    node.set('style', stylesheet(node.get('style'), folder))
+                    style = node.get('style')
+                    if tag == 'body' and posixpath.basename(path).lower() in ('copyright.xhtml', 'copyright.html'):
+                        style = copyright_background(style, folder)
+                    node.set('style', stylesheet(style, folder))
                 if tag == 'style' and node.text:
                     node.text = stylesheet(node.text, folder)
                 if tag not in ('img', 'image', 'link'):

@@ -78,6 +78,8 @@ class Model:
             return self.failures[book.id]['message']
         if not book.source_cached:
             return '原缓存已移除，EPUB 已保留'
+        if book.exported and book.warnings:
+            return '已导出 · ' + '；'.join(book.warnings)
         return book.issue or ('已导出' if book.exported else '下载完成，可导出')
 
     def query(self, category='全部', search='', sort='未导出优先'):
@@ -105,6 +107,8 @@ class Model:
             saved = exports.get(book.id, {})
             book.exported = saved.get('fingerprint') == book.fingerprint and Path(saved.get('epub', '')).is_file()
             book.epub = saved['epub'] if book.exported else ''
+            if book.exported:
+                book.warnings = list(saved.get('warnings', []))
         for identity, saved in exports.items():
             if identity not in ids and Path(saved.get('epub', '')).is_file():
                 book = Book(**saved)

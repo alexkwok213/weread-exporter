@@ -139,6 +139,29 @@ class ExportTest(unittest.TestCase):
         with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
             w.export(self.book, self.output)
 
+    def test_missing_copyright_body_background_is_reported_with_complete_text(self):
+        self.book.chapters = [('版权页', ['Text/copyright.xhtml'])]
+        def read(_, path):
+            if path.endswith('.xhtml'):
+                return b'<html><body style="background-image:url(../Images/copyright.jpg)"><p>Copyright text</p></body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read):
+            path = w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, ['版权页背景图缺失，已使用默认背景'])
+        with ZipFile(path) as z:
+            dom = ET.fromstring(z.read('EPUB/Text/copyright.xhtml'))
+            self.assertEqual(''.join(dom.find('.//body').itertext()), 'Copyright text')
+            self.assertEqual(dom.find('.//body').get('style'), 'background-image:none')
+
+    def test_other_pages_cannot_discard_missing_backgrounds(self):
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body style="background-image:url(../Images/missing.jpg)">Body</body></html>'
+            raise FileNotFoundError(path)
+        with patch.object(w, 'read', read), self.assertRaises(FileNotFoundError):
+            w.export(self.book, self.output)
+        self.assertEqual(self.book.warnings, [])
+
     def test_scripts_and_complex_selectors_keep_missing_images_strict(self):
         for selector, script in [('.unused,\n.used', ''), ('.used\n.unused', ''),
                                  ('.unused', '<script>run()</script>')]:

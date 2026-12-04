@@ -26,6 +26,8 @@ from win_crypto import decode_package
 from xhtml_compat import parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
+COVER_PAGES = ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml',
+               'frontcover.xhtml', 'frontcover.html')
 _catalogue_cache = {}
 
 
@@ -294,7 +296,7 @@ def cover_image(url):
 def add_cover(result, book, pages):
     existing = None
     for path, page in pages.items():
-        if posixpath.basename(path).lower() not in ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml'):
+        if posixpath.basename(path).lower() not in COVER_PAGES:
             continue
         dom = etree.fromstring(page.content)
         images = dom.xpath('//*[local-name()="img" or local-name()="image"]')
@@ -303,8 +305,11 @@ def add_cover(result, book, pages):
         image = images[0]
         attr = 'src' if etree.QName(image).localname == 'img' else next(
             (a for a in image.attrib if etree.QName(a).localname == 'href'), 'href')
-        image_path = local_path(posixpath.dirname(path), urlsplit(image.get(attr, '')).path)
-        existing = page, dom, image, attr, result.get_item_with_href(image_path)
+        item = None
+        if not book.cover:
+            image_path = local_path(posixpath.dirname(path), urlsplit(image.get(attr, '')).path)
+            item = result.get_item_with_href(image_path)
+        existing = page, dom, image, attr, item
         break
     if book.cover:
         # Some cached EPUB cover pages contain a white placeholder. The catalogue
@@ -341,6 +346,20 @@ def make_epub(book, source):
     assets = {}
     pages = {}
 
+    def fetch_picture(url):
+        url = re.sub(r'&x+$', '', url)
+        if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', url):
+            raise ValueError('不支持的外部资源 ' + url)
+        with urlopen(url, timeout=15) as response:
+            data = response.read()
+        for signature, media in ((b'\xff\xd8', 'image/jpeg'), (b'\x89PNG', 'image/png'),
+                                  (b'GIF8', 'image/gif')):
+            if data.startswith(signature):
+                return data, media
+        if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+            return data, 'image/webp'
+        raise ValueError('配图无效 ' + url)
+
     def resource(ref, folder):
         if ref.startswith(('data:', '#')):
             return ref
@@ -351,22 +370,20 @@ def make_epub(book, source):
             url = urlsplit(ref)
         key = ref if remote else local_path(folder, url.path)
         if key not in assets:
+            media_type = ''
             if remote:
-                if not re.fullmatch(r'https://res\.weread\.qq\.com/wrepub/[\w.-]+', ref):
-                    raise ValueError('不支持的外部资源 ' + ref)
-                with urlopen(ref, timeout=15) as response:
-                    data = response.read()
-                if not data.startswith((b'\xff\xd8', b'\x89PNG', b'GIF8', b'RIFF')):
-                    raise ValueError('配图无效 ' + ref)
+                data, media_type = fetch_picture(ref)
                 target = 'pictures/' + posixpath.basename(url.path)
             else:
                 target = key
                 data = source.get(key)
+                if data.startswith(b'https://'):
+                    data, media_type = fetch_picture(data.decode('utf-8').strip())
             uid = 'asset%d' % len(assets)
             assets[key] = target
             if target.endswith('.css'):
                 data = stylesheet(data.decode('utf-8-sig'), posixpath.dirname(target)).encode('utf-8')
-            result.add_item(epub.EpubItem(uid=uid, file_name=target, content=data))
+            result.add_item(epub.EpubItem(uid=uid, file_name=target, media_type=media_type, content=data))
         suffix = '#' + url.fragment if url.fragment and not remote else ''
         return posixpath.relpath(assets[key], folder or '.') + suffix
 
@@ -441,6 +458,10 @@ def make_epub(book, source):
             if path in pages:
                 continue
             dom = documents[path]
+            cover_node = None
+            if book.cover and posixpath.basename(path).lower() in COVER_PAGES:
+                cover_node = next((node for node in dom.iter() if isinstance(node.tag, str)
+                                   and etree.QName(node).localname in ('img', 'image')), None)
             folder = posixpath.dirname(path)
             for node in dom.iter():
                 if not isinstance(node.tag, str):
@@ -452,6 +473,8 @@ def make_epub(book, source):
                     node.text = stylesheet(node.text, folder)
                 if tag not in ('img', 'image', 'link'):
                     continue
+                if node is cover_node:
+                    continue  # add_cover replaces this image with the catalogue cover.
                 attr = 'src' if tag == 'img' else 'href'
                 if tag == 'image' and attr not in node.attrib:
                     attr = '{http://www.w3.org/1999/xlink}href'

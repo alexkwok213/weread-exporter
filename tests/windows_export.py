@@ -195,6 +195,28 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(z.read('EPUB/pictures/example.png'), PNG)
             self.assertNotIn(b'https://', z.read('EPUB/Text/1.html'))
 
+    def test_local_image_url_pointer_embeds_real_bytes_and_media_type(self):
+        url = 'https://res.weread.qq.com/wrepub/epub_1_1'
+        def read(_, path):
+            if path.endswith('.html'):
+                return b'<html><body><img src="../Images/picture.png"/></body></html>'
+            return url.encode()
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+            path = w.export(self.book, self.output)
+        fetch.assert_called_once_with(url, timeout=15)
+        with ZipFile(path) as z:
+            self.assertEqual(z.read('EPUB/Images/picture.png'), PNG)
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@href="Images/picture.png"]').get('media-type'), 'image/png')
+
+    def test_image_pointer_cannot_fetch_an_unrelated_host(self):
+        def read(_, path):
+            return (b'<html><body><img src="../Images/picture.png"/></body></html>'
+                    if path.endswith('.html') else b'https://example.com/image.png')
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen') as fetch, self.assertRaises(ValueError):
+            w.export(self.book, self.output)
+        fetch.assert_not_called()
+
     def test_txt_chapters_export_to_xhtml_with_a_complete_toc(self):
         self.book.format = 'txt'
         self.book.chapters = [('第一章', ['123_1_o']), ('第二章', ['123_2_o'])]
@@ -266,6 +288,24 @@ class ExportTest(unittest.TestCase):
             cover = ET.fromstring(z.read('EPUB/Text/cover.xhtml'))
             self.assertEqual(cover.find('.//{*}img').get('src'), '../_weread/cover.png')
             self.assertEqual(len(opf.findall('.//{*}itemref')), 1)
+
+    def test_catalogue_cover_replaces_missing_or_remote_cover_images(self):
+        self.book.cover = 'https://example.com/real-cover.png'
+        for name, ref in [('cover.xhtml', '../Images/missing.jpg'),
+                          ('frontcover.xhtml', 'https://res.weread.qq.com/wrepub/missing.jpg')]:
+            with self.subTest(name=name):
+                self.book.chapters = [('封面', ['Text/' + name])]
+                def read(_, path):
+                    if path.endswith('.xhtml'):
+                        return ('<html><body><img src="' + ref + '"/></body></html>').encode()
+                    raise FileNotFoundError(path)
+                with patch.object(w, 'read', read), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)) as fetch:
+                    path = w.export(self.book, self.output)
+                fetch.assert_called_once_with(self.book.cover, timeout=15)
+                with ZipFile(path) as z:
+                    opf = ET.fromstring(z.read('EPUB/content.opf'))
+                    self.assertEqual(len(opf.findall('.//{*}itemref')), 1)
+                    self.assertIn(b'../_weread/cover.png', z.read('EPUB/Text/' + name))
 
     def test_invalid_cover_cannot_publish_a_successful_export(self):
         self.book.cover = 'https://example.com/bad.png'

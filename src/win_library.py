@@ -216,28 +216,42 @@ def cover_image(url):
 
 
 def add_cover(result, book, pages):
+    existing = None
     for path, page in pages.items():
         if posixpath.basename(path).lower() not in ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml'):
             continue
         dom = etree.fromstring(page.content)
-        images = dom.xpath('//*[local-name()="img"]/@src | //*[local-name()="image"]/@*[local-name()="href"]')
+        images = dom.xpath('//*[local-name()="img" or local-name()="image"]')
         if not images:
             continue
-        image_path = local_path(posixpath.dirname(path), urlsplit(images[0]).path)
-        item = result.get_item_with_href(image_path)
+        image = images[0]
+        attr = 'src' if etree.QName(image).localname == 'img' else next(
+            (a for a in image.attrib if etree.QName(a).localname == 'href'), 'href')
+        image_path = local_path(posixpath.dirname(path), urlsplit(image.get(attr, '')).path)
+        existing = page, dom, image, attr, result.get_item_with_href(image_path)
+        break
+    if book.cover:
+        # Some cached EPUB cover pages contain a white placeholder. The catalogue
+        # image is the cover displayed by WeRead and also covers TXT-only books.
+        data, extension = cover_image(book.cover)
+        name = '_weread/cover' + extension
+        result.set_cover(name, data, create_page=False)
+        if existing:
+            page, dom, image, attr, _ = existing
+            image.set(attr, posixpath.relpath(name, posixpath.dirname(page.file_name) or '.'))
+            page.content = etree.tostring(dom, encoding='utf-8', xml_declaration=True)
+        else:
+            page = epub.EpubCoverHtml(uid='weread-cover-page', file_name='_weread/cover.xhtml',
+                                      image_name='cover' + extension, title='封面')
+            result.add_item(page)
+            result.spine.insert(0, page)
+        result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
+    elif existing:
+        page, _, _, _, item = existing
         if item is not None and item.media_type.startswith('image/'):
             item.properties = ['cover-image']
             result.add_metadata(None, 'meta', '', {'name': 'cover', 'content': item.id})
             result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
-            return
-    if book.cover:
-        data, extension = cover_image(book.cover)
-        result.set_cover('_weread/cover' + extension, data, create_page=False)
-        page = epub.EpubCoverHtml(uid='weread-cover-page', file_name='_weread/cover.xhtml',
-                                  image_name='cover' + extension, title='封面')
-        result.add_item(page)
-        result.spine.insert(0, page)
-        result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
 
 
 def make_epub(book, source):

@@ -162,6 +162,22 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(page.find('.//{*}img').get('src'), 'cover.png')
             self.assertIn('完整正文', z.read('EPUB/Text/1.html.xhtml').decode())
 
+    def test_catalogue_cover_replaces_a_placeholder_in_the_original_cover_page(self):
+        self.book.cover = 'https://example.com/real-cover.png'
+        self.book.chapters = [('封面', ['Text/cover.xhtml'])]
+        def read(_, path):
+            if path.endswith('.png'):
+                return PNG
+            return b'<html><body><img src="../Images/placeholder.png"/></body></html>'
+        with patch.object(w, 'read', read), patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            opf = ET.fromstring(z.read('EPUB/content.opf'))
+            self.assertEqual(opf.find('.//{*}item[@properties="cover-image"]').get('href'), '_weread/cover.png')
+            cover = ET.fromstring(z.read('EPUB/Text/cover.xhtml'))
+            self.assertEqual(cover.find('.//{*}img').get('src'), '../_weread/cover.png')
+            self.assertEqual(len(opf.findall('.//{*}itemref')), 1)
+
     def test_invalid_cover_cannot_publish_a_successful_export(self):
         self.book.cover = 'https://example.com/bad.png'
         with patch.object(w, 'read', return_value=b'<html><body>Body</body></html>'), \

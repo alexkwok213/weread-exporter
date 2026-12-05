@@ -11,8 +11,7 @@ from urllib.error import URLError
 
 from win_library import Book, scan, export
 from win_state import BusyError, state_path, writer_session, save_state
-
-__version__ = '2.7.0'
+from win_updates import VERSION as __version__
 
 
 class UsageError(ValueError):

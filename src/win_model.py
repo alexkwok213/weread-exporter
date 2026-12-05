@@ -2,6 +2,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ def normalized(text):
 
 
 class Model:
-    def __init__(self, state_path=None, scanner=scan, exporter=export, clock=time.time):
+    def __init__(self, state_path=None, scanner=None, exporter=export, clock=time.time):
         self.state_path = state_path or default_state_path()
         try:
             self.state = json.loads(self.state_path.read_text('utf-8'))
@@ -32,7 +33,9 @@ class Model:
         self.output = Path(settings.get('output', default)).resolve()
         self.auto = bool(settings.get('auto', True))
         self.limit = min(8, max(1, int(settings.get('limit', 3))))
-        self.scanner, self.exporter, self.clock = scanner, exporter, clock
+        self.scanner = (partial(scan, cache_file=self.state_path.with_name('scan_cache_v1.json'))
+                        if scanner is None else scanner)
+        self.exporter, self.clock = exporter, clock
         self.pool = ThreadPoolExecutor(max_workers=8)
         self.books, self.previous, self.retry_after = [], {}, {}
         self.active, self.queue = {}, deque()
@@ -121,7 +124,8 @@ class Model:
         self.books = books
         valid = {b.id for b in books if not b.exported and
                  self.failures.get(b.id, {}).get('fingerprint') == b.fingerprint}
-        self.destination['failures'] = {i: f for i, f in self.failures.items() if i in valid}
+        old_failures = self.failures
+        self.destination['failures'] = {i: f for i, f in old_failures.items() if i in valid}
         self.permission_needed = False
         self.error = ''
         self.last_checked = time.strftime('%H:%M:%S', time.localtime(self.clock()))
@@ -129,7 +133,8 @@ class Model:
         stable = [b for b in books if b.ready and not b.exported and
                   self.previous.get(b.id) == b.fingerprint and self.retry_after.get(b.id, 0) <= self.clock()]
         self.previous = {b.id: b.fingerprint for b in books}
-        self.save()
+        if self.failures != old_failures:
+            self.save()
         if self.auto and not self.closing:
             self.start_batch(stable)
 

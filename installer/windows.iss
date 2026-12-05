@@ -24,6 +24,7 @@ MinVersion=10.0
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 WizardStyle=modern
+SetupIconFile=..\icons\windows.ico
 UninstallDisplayIcon={app}\WeReadWindows.exe
 OutputDir={#PackageOutput}
 OutputBaseFilename=WeReadExporter-Windows-x64-Setup

@@ -5,10 +5,8 @@ import hashlib
 import sqlite3
 import sys
 import tempfile
-import stat
 import unittest
 from unittest.mock import patch, Mock
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import win_library as w
@@ -99,17 +97,15 @@ class CatalogueCacheTest(unittest.TestCase):
         self.db.executescript('CREATE TABLE Chapter(bookId TEXT,title TEXT,files TEXT,chapterUid INTEGER,chapterIdx INTEGER); '
                               "INSERT INTO Chapter VALUES('1','章节','[\"Text/1.xhtml\"]',1,1);")
         self.row = ('书名', '作者', 1, 'epub', 2, '')
-        self.volume = SimpleNamespace(inode_at=lambda _: SimpleNamespace(i_mode=stat.S_IFREG))
         item = patch.dict(w._catalogue_cache, clear=True)
         item.start()
         self.addCleanup(item.stop)
 
     def inspect(self, row=None):
-        return w.inspect_book(self.volume, '/data/12345678/books', '1', row or self.row, self.db)
+        return w.inspect_book(None, '/data/12345678/books', '1', row or self.row, self.db)
 
     def test_unchanged_verified_archives_skip_repeated_decryption(self):
-        with patch.object(w, 'entries', return_value=['segment.res']), \
-                patch.object(w, 'read', return_value=b'archive') as read, \
+        with patch.object(w, 'archives', return_value=[('segment.res', b'archive')]) as archives, \
                 patch.object(w, 'decode_package', return_value={'Text/1.xhtml': b'body'}) as decode:
             first = self.inspect()
             first.exported, first.epub = True, 'saved.epub'
@@ -118,16 +114,15 @@ class CatalogueCacheTest(unittest.TestCase):
             self.assertFalse(again.exported)
             self.assertEqual(again.epub, '')
             self.assertEqual(decode.call_count, 1)
-            self.assertEqual(read.call_count, 2)
-            read.return_value = b'updated archive'
+            self.assertEqual(archives.call_count, 2)
+            archives.return_value = [('segment.res', b'updated archive')]
             decode.return_value = {'Text/1.xhtml': b'updated body'}
             updated = self.inspect()
             self.assertNotEqual(updated.fingerprint, first.fingerprint)
             self.assertEqual(decode.call_count, 2)
 
     def test_catalogue_changes_invalidate_verified_archive_cache(self):
-        with patch.object(w, 'entries', return_value=['segment.res']), \
-                patch.object(w, 'read', return_value=b'archive'), \
+        with patch.object(w, 'archives', return_value=[('segment.res', b'archive')]), \
                 patch.object(w, 'decode_package', return_value={'Text/1.xhtml': b'body'}):
             first = self.inspect()
             changed = self.inspect(('新书名',) + self.row[1:])
@@ -135,8 +130,26 @@ class CatalogueCacheTest(unittest.TestCase):
         self.assertNotEqual(changed.fingerprint, first.fingerprint)
 
     def test_unpacked_chapters_are_checked_on_every_scan(self):
-        with patch.object(w, 'entries', return_value=[]), \
+        with patch.object(w, 'archives', return_value=[]), \
                 patch.object(w, 'read', side_effect=[b'first', b'changed']):
             first, changed = self.inspect(), self.inspect()
         self.assertNotEqual(first.fingerprint, changed.fingerprint)
         self.assertEqual(len(w._catalogue_cache), 0)
+
+    def test_verified_archive_fingerprint_survives_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(w, 'library', return_value=nullcontext(None)), \
+                patch.object(w, 'entries', side_effect=lambda _, path: {
+                    w.DATABASES: ['12345678'],
+                    w.DATABASES + '/12345678': ['books'],
+                }[path]), \
+                patch.object(w, 'catalogue_snapshot', return_value=nullcontext(self.db)), \
+                patch.object(w, 'catalogue', side_effect=lambda *_: [self.inspect()]), \
+                patch.object(w, 'archives', return_value=[('segment.res', b'archive')]), \
+                patch.object(w, 'decode_package', return_value={'Text/1.xhtml': b'body'}) as decode:
+            cache = Path(tmp) / 'scan_cache.json'
+            first = w.scan(cache_file=cache)
+            w._catalogue_cache.clear()
+            second = w.scan(cache_file=cache)
+            self.assertEqual(second, first)
+            decode.assert_called_once()

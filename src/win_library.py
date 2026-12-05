@@ -1,6 +1,6 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import hashlib
 import io
 import json
@@ -20,9 +20,11 @@ from zipfile import ZipFile, BadZipFile
 from dissect.hypervisor.disk.vhd import VHD
 from ebooklib import epub
 from ext4 import Volume
+from ext4.enum import EXT4_FT
 from lxml import etree
 
 from win_crypto import decode_package
+from win_state import save_state
 from xhtml_compat import parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
@@ -89,6 +91,18 @@ def local_path(folder, ref):
     return path
 
 
+def archives(volume, folder):
+    # The directory already has inode numbers. Avoid resolving each chapter
+    # symlink and rescanning the directory to find its archive.
+    items = [(item.name_str, item.inode) for item, kind in volume.inode_at(folder).opendir()
+             if kind in (EXT4_FT.REG_FILE, EXT4_FT.UNKNOWN) and item.name_str.endswith('.res')]
+    for name, number in sorted(items):
+        inode = volume.inodes[number]
+        if stat.S_ISREG(inode.i_mode):
+            with inode.open() as source:
+                yield name, source.read()
+
+
 class BookFiles:
     def __init__(self, volume, root, decode=True):
         self.volume, self.root = volume, root
@@ -97,14 +111,9 @@ class BookFiles:
         self.digest = hashlib.sha256()
         folder = root.removesuffix('/0/')
         account = root.rstrip('/').split('/')[-4]
-        for name in sorted(entries(volume, folder)):
-            path = folder + '/' + name
-            # Individual chapter .res names are often symlinks to a multi-chapter
-            # archive. Decode each regular archive once.
-            if name.endswith('.res') and stat.S_ISREG(volume.inode_at(path).i_mode):
-                blob = read(volume, path)
-                self.digest.update(name.encode() + hashlib.sha256(blob).digest())
-                self.packages.append((blob, account))
+        for name, blob in archives(volume, folder):
+            self.digest.update(name.encode() + hashlib.sha256(blob).digest())
+            self.packages.append((blob, account))
         if decode:
             self.decode()
 
@@ -174,10 +183,12 @@ def inspect_book(volume, folder, bid, row, db):
             found = 0
             try:
                 source = BookFiles(volume, root, decode=False)
-                cache_key = (root, source.digest.digest(), json.dumps([row, chapters], ensure_ascii=False))
+                metadata = json.dumps([root, row, chapters], ensure_ascii=False).encode()
+                cache_key = hashlib.sha256(source.digest.digest() + metadata).hexdigest()
                 cached = _catalogue_cache.get(cache_key)
                 if cached is not None:
-                    return replace(cached)
+                    return Book(root, title or bid, author or '', chapters, '', cached, expected, expected,
+                                format=kind, cover=cover or '')
                 digest.update(source.digest.digest())
                 for path in sorted(paths):
                     try:
@@ -198,7 +209,7 @@ def inspect_book(volume, folder, bid, row, db):
     # Reuse only fully verified encrypted chapters. Every scan still hashes the
     # actual archive bytes and catalogue metadata, and export verifies again.
     if book.ready and cache_key is not None and paths <= source.decoded.keys():
-        _catalogue_cache[cache_key] = replace(book)
+        _catalogue_cache[cache_key] = book.fingerprint
         if len(_catalogue_cache) > 512:
             _catalogue_cache.pop(next(iter(_catalogue_cache)), None)
     return book
@@ -251,7 +262,16 @@ def catalogue_snapshot(account):
     raise sqlite3.DatabaseError('微信读书目录正在更新，请稍后刷新') from last_error
 
 
-def scan(book_ids=None):
+def scan(book_ids=None, *, cache_file=None):
+    if cache_file is not None and not _catalogue_cache:
+        try:
+            saved = json.loads(cache_file.read_text('utf-8'))
+            if isinstance(saved, dict) and len(saved) <= 512:
+                _catalogue_cache.update({k: v for k, v in saved.items()
+                                         if isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v)})
+        except (OSError, ValueError):
+            pass
+    before = _catalogue_cache.copy() if cache_file is not None else None
     books = []
     with library() as volume:
         for uid in entries(volume, DATABASES):
@@ -267,6 +287,11 @@ def scan(book_ids=None):
             # SQLite can replay the WAL on a validated temporary copy only.
             with catalogue_snapshot(account) as db:
                 books.extend(catalogue(volume, account, db, selected))
+    if cache_file is not None and before != _catalogue_cache:
+        try:
+            save_state(cache_file, _catalogue_cache)
+        except OSError:
+            pass  # A missing cache only costs time. Scanning still succeeds.
     return sorted(books, key=lambda b: (bool(b.issue), b.title))
 
 

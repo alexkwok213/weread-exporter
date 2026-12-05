@@ -14,8 +14,8 @@ weread-exporter = "win_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["win_cli", "win_library", "win_crypto", "win_state", "xhtml_compat"]
+py-modules = ["win_cli", "win_library", "win_crypto", "win_state", "win_updates", "xhtml_compat"]
 
 [tool.setuptools.dynamic]
-version = {attr = "win_cli.__version__"}
+version = {attr = "win_updates.VERSION"}
 dependencies = {file = ["requirements-windows.txt"]}

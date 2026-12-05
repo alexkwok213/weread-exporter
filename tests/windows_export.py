@@ -10,8 +10,6 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, BadZipFile
 from xml.etree import ElementTree as ET
-from types import SimpleNamespace
-import stat
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -40,7 +38,7 @@ class ExportTest(unittest.TestCase):
         volume = patch.object(w, 'library', return_value=nullcontext(None))
         volume.start()
         self.addCleanup(volume.stop)
-        files = patch.object(w, 'entries', return_value=[])
+        files = patch.object(w, 'archives', return_value=[])
         files.start()
         self.addCleanup(files.stop)
 
@@ -225,10 +223,7 @@ class ExportTest(unittest.TestCase):
     def test_encrypted_book_exports_without_unpacked_chapters(self):
         self.book.root = '/data/12345678/books/123/0/'
         self.book.chapters = [('章节', ['Text/chapter.xhtml'])]
-        volume = SimpleNamespace(inode_at=lambda _: SimpleNamespace(i_mode=stat.S_IFREG))
-        with patch.object(w, 'library', return_value=nullcontext(volume)), \
-                patch.object(w, 'entries', return_value=['1.res']), \
-                patch.object(w, 'read', return_value=PACKAGE):
+        with patch.object(w, 'archives', return_value=[('1.res', PACKAGE)]):
             path = w.export(self.book, self.output)
         with ZipFile(path) as z:
             self.assertIn(b'synthetic chapter', z.read('EPUB/Text/chapter.xhtml'))

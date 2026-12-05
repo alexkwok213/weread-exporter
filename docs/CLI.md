@@ -6,8 +6,10 @@ CLI 用来扫描和导出电脑上已经下载的微信读书书籍，支持 Win
 
 ### 无需 Python：安装包或独立 ZIP
 
-- [Windows 安装包](https://github.com/alexkwok213/weread-exporter/releases/latest/download/WeReadExporter-Windows-x64-Setup.exe)同时安装桌面版和 CLI。默认命令路径为 `%LOCALAPPDATA%\Programs\WeReadExporter\weread-exporter.exe`。自选安装目录时，使用实际路径。
-- [独立 CLI ZIP](https://github.com/alexkwok213/weread-exporter/releases/latest/download/WeReadExporter-Windows-x64-CLI.zip)解压后，使用 `WeReadCLI` 文件夹里的 `weread-exporter.exe`。整个文件夹需一起保留。
+从 [README 的下载区](../README.md#下载)选 Windows 安装版或独立 CLI ZIP。
+
+- Windows 安装版同时安装桌面版和 CLI。默认命令路径为 `%LOCALAPPDATA%\Programs\WeReadExporter\weread-exporter.exe`。自选安装目录时，使用实际路径。
+- 独立 CLI ZIP 解压后，使用 `WeReadCLI` 文件夹里的 `weread-exporter.exe`。整个文件夹需一起保留。
 
 安装包完成页可取消「启动微信读书导出助手」，以便直接执行 CLI 导出。CLI 不会修改系统 PATH，AI 可用可执行文件的完整路径调用。
 

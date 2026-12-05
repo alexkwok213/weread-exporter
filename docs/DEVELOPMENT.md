@@ -37,14 +37,20 @@ python -m venv .venv
 
 ## 发布 Windows 版本
 
-`.github/workflows/windows.yml` 对 PR 和 main 执行功能测试、程序打包、安装包编译与安装／启动／卸载测试。只有上述检查全部通过的 `v*` 标签才会把安装包、ZIP 和校验文件发布到 Releases。
+在 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」下记录面向使用者的新增、改进和修复。准备发布时，将本次要发的条目移到对应版本节，例如 `## [2.7.0] - 2026-12-05`。补上与上一个标签的对比链接，并把「未发布」的对比起点改为新标签。
 
-```powershell
-git tag v2.7.0
-git push origin v2.7.0
-```
+1. 更新 `src/win_updates.py` 的 `VERSION`。桌面版、CLI 和 Python 包共用它。同步 README 的 Windows 版本和固定下载地址，以及 CLI 指南的版本示例。
+2. 为含 CLI ZIP 的 Windows 版本渲染预览，核对版本变更和附件链接。以下命令在仓库根目录运行。
 
-发布前更新 `src/win_cli.py` 中的 `__version__`，并同步 CLI 指南的版本示例。标签版本用于安装包显示版本。发布任务独立授予 `contents: write`，其他构建任务只读仓库。下载地址使用固定附件名，因此 README 中的 Windows 直接下载链接会指向最新版。
+   ```powershell
+   .\.venv\Scripts\python scripts/render_windows_release_notes.py v2.7.0 build\windows-release-preview.md
+   ```
+
+3. 将版本变更合入主分支，再为对应提交创建并推送新的 `vX.Y.Z` 标签。安装包显示版本取自该标签。
+
+[Windows 工作流](../.github/workflows/windows.yml)在 PR 和主分支上构建并运行检查。通过检查的版本标签进入 Release 发布任务，任务读取**标签提交**中的版本条目，并附上[通用下载说明](windows-release-notes.md)。首次发布缺少手写条目的标签时，由 GitHub 生成合并请求摘要。
+
+重跑使用本流程的标签会刷新安装包。标签提交含对应版本条目时，也会按该条目更新 Release 正文。旧标签仍使用各自提交时的发布流程。发布任务独立授予 `contents: write`，构建任务只读仓库。
 
 ## macOS 命令行
 

@@ -72,10 +72,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          notes="$RUNNER_TEMP/windows-release-notes.md"
+          note_source=$(python3 scripts/render_windows_release_notes.py "$RELEASE_TAG" "$notes")
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber
+            if [[ "$note_source" == authored ]]; then
+              gh release edit "$RELEASE_TAG" --notes-file "$notes"
+            fi
           else
+            if [[ "$note_source" == authored ]]; then
+              note_args=(--notes-file "$notes")
+            else
+              note_args=(--generate-notes --notes "$(cat "$notes")")
+            fi
             gh release create "$RELEASE_TAG" release/* --verify-tag --latest \
-              --title "微信读书导出助手 ${RELEASE_TAG#v}（Windows）" \
-              --notes-file docs/windows-release-notes.md
+              --title "微信读书导出助手 ${RELEASE_TAG#v}（Windows）" "${note_args[@]}"
           fi

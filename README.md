@@ -20,7 +20,7 @@
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
-目前发布的 Windows 版是 [v2.7.0][windows-release]。Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
+目前发布的 Windows 版是 [v2.8.0][windows-release]。Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
 ## 快速开始
 
@@ -81,10 +81,10 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 历史版本与未发布改动见[更新日志](CHANGELOG.md)。源码运行、测试和发布流程见[开发说明](docs/DEVELOPMENT.md)。项目代码采用 [MIT License](LICENSE)。
 
 [releases]: https://github.com/alexkwok213/weread-exporter/releases
-[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.7.0
-[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.7.0/WeReadExporter-Windows-x64-Setup.exe
-[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.7.0/WeReadExporter-Windows-x64-Portable.zip
-[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.7.0/WeReadExporter-Windows-x64-CLI.zip
+[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.8.0
+[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-Portable.zip
+[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-CLI.zip
 [mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-macOS-arm64.dmg
 [mac-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-demo-zh.mp4
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

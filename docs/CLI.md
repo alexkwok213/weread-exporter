@@ -16,7 +16,7 @@ CLI 用来扫描和导出电脑上已经下载的微信读书书籍，支持 Win
 ### 已有 uv 和 Git 的开发／AI 环境
 
 ```powershell
-uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.7.0"
+uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.8.0"
 weread-exporter --help
 ```
 

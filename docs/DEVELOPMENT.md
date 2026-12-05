@@ -22,7 +22,7 @@ python -m venv .venv
 ```powershell
 .\.venv\Scripts\python -m pip install pyinstaller==6.22.3
 .\.venv\Scripts\python -m PyInstaller --noconfirm installer/windows.spec
-.\.venv\Scripts\python scripts/package_windows.py --version 2.7.0
+.\.venv\Scripts\python scripts/package_windows.py --version 2.8.0
 .\.venv\Scripts\python tests/windows_installer_smoke.py dist/windows-release/WeReadExporter-Windows-x64-Setup.exe
 ```
 
@@ -37,13 +37,13 @@ python -m venv .venv
 
 ## 发布 Windows 版本
 
-在 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」下记录面向使用者的新增、改进和修复。准备发布时，将本次要发的条目移到对应版本节，例如 `## [2.7.0] - 2026-12-05`。补上与上一个标签的对比链接，并把「未发布」的对比起点改为新标签。
+在 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」下记录面向使用者的新增、改进和修复。准备发布时，将本次要发的条目移到对应版本节，例如 `## [2.8.0] - 2026-12-05`。补上与上一个标签的对比链接，并把「未发布」的对比起点改为新标签。
 
 1. 更新 `src/win_updates.py` 的 `VERSION`。桌面版、CLI 和 Python 包共用它。同步 README 的 Windows 版本和固定下载地址，以及 CLI 指南的版本示例。
 2. 为含 CLI ZIP 的 Windows 版本渲染预览，核对版本变更和附件链接。以下命令在仓库根目录运行。
 
    ```powershell
-   .\.venv\Scripts\python scripts/render_windows_release_notes.py v2.7.0 build\windows-release-preview.md
+   .\.venv\Scripts\python scripts/render_windows_release_notes.py v2.8.0 build\windows-release-preview.md
    ```
 
 3. 将版本变更合入主分支，再为对应提交创建并推送新的 `vX.Y.Z` 标签。安装包显示版本取自该标签。

@@ -129,10 +129,17 @@ final class ExportModel: ObservableObject {
     @Published var message = "正在读取本机下载…"
     @Published var error = ""
     @Published var permissionNeeded = false
-    @Published var auto: Bool { didSet { UserDefaults.standard.set(auto, forKey: "autoExport") } }
+    @Published var auto: Bool {
+        didSet {
+            preferences.set(auto, forKey: "autoExport")
+            guard auto != oldValue else { return }
+            resetAutoTracking()
+            if !auto && automaticBatch { stopBatch() }
+        }
+    }
     @Published var output: String
     @Published private(set) var outputFormat: ExportFormat
-    @Published private(set) var cacheDataDirectory = UserDefaults.standard.string(forKey: "cacheDataDirectory")
+    @Published private(set) var cacheDataDirectory: String?
     @Published var updateMessage = ""
     @Published var newestVersion: String?
     @Published var showingUpdate = false
@@ -141,16 +148,17 @@ final class ExportModel: ObservableObject {
     @Published var failures: [String: BookFailure] = [:]
     @Published var exportingBookIDs: Set<String> = []
     private var activeRequests = 0
-    private let concurrencyPreferences: UserDefaults
+    private let preferences: UserDefaults
     @Published var maxConcurrentExports: Int {
         didSet {
             let limit = min(8, max(1, maxConcurrentExports))
             if maxConcurrentExports != limit { maxConcurrentExports = limit }
-            concurrencyPreferences.set(limit, forKey: "maxConcurrentExports")
+            preferences.set(limit, forKey: "maxConcurrentExports")
             if batchRunning { advanceQueue() }
         }
     }
     private var batchStopped = false
+    private var automaticBatch = false
     @Published var batchTotal = 0
     @Published var batchCompleted = 0
     @Published var batchRunning = false
@@ -160,26 +168,24 @@ final class ExportModel: ObservableObject {
         outputFormat == .epub ? "bookFailures|" + output : "bookFailures|\(outputFormat.rawValue)|" + output
     }
     var failedIDs: Set<String> { Set(failures.keys) }
-    private var previous: [String: String] = [:]
+    private var previousReady: [String: String]?
+    private var autoCandidates: Set<String> = []
     private var retryAfter: [String: Date] = [:]
     private var timer: Timer?
     private var started = false
 
-    init(concurrencyPreferences: UserDefaults = .standard) {
-        self.concurrencyPreferences = concurrencyPreferences
-        let savedLimit = concurrencyPreferences.object(forKey: "maxConcurrentExports") as? Int ?? 3
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        let savedLimit = preferences.object(forKey: "maxConcurrentExports") as? Int ?? 3
         maxConcurrentExports = min(8, max(1, savedLimit))
-        let preferences = UserDefaults.standard
-        auto = preferences.object(forKey: "autoExport") == nil || preferences.bool(forKey: "autoExport")
-        output = UserDefaults.standard.string(forKey: "outputDirectory") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/微信读书导出").path
-        outputFormat = ExportFormat(rawValue: UserDefaults.standard.string(forKey: "exportFormat") ?? "") ?? .epub
+        auto = preferences.bool(forKey: "autoExport")
+        output = preferences.string(forKey: "outputDirectory") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/微信读书导出").path
+        outputFormat = ExportFormat(rawValue: preferences.string(forKey: "exportFormat") ?? "") ?? .epub
+        cacheDataDirectory = preferences.string(forKey: "cacheDataDirectory")
         loadFailures()
-        #if DEBUG
-        if fixtureMode { auto = false }
-        #endif
     }
     func loadFailures() {
-        failures = UserDefaults.standard.data(forKey: failureKey).flatMap {
+        failures = preferences.data(forKey: failureKey).flatMap {
             try? JSONDecoder().decode([String: BookFailure].self, from: $0)
         } ?? [:]
     }
@@ -187,7 +193,7 @@ final class ExportModel: ObservableObject {
         #if DEBUG
         if fixtureMode { return }
         #endif
-        UserDefaults.standard.set(try? JSONEncoder().encode(failures), forKey: failureKey)
+        preferences.set(try? JSONEncoder().encode(failures), forKey: failureKey)
     }
     #if DEBUG
     var fixtureMode: Bool {
@@ -295,12 +301,29 @@ final class ExportModel: ObservableObject {
             self.permissionNeeded = false
             self.lastChecked = Date().formatted(date: .omitted, time: .standard)
             self.message = self.books.isEmpty ? "尚未发现本机下载的电子书" : ""
-            let stable = self.books.filter { book in
-                book.ready && !book.exported && self.previous[book.id] == book.fingerprint && (self.retryAfter[book.id] ?? .distantPast) <= Date()
-            }
-            self.previous = Dictionary(uniqueKeysWithValues: self.books.map { ($0.id, $0.fingerprint) })
-            if self.auto { self.exportBatch(stable) }
+            self.updateAutoQueue()
         }
+    }
+    private func resetAutoTracking() {
+        previousReady = nil
+        autoCandidates.removeAll()
+    }
+    private func updateAutoQueue() {
+        let ready = books.filter(\.ready)
+        defer { previousReady = Dictionary(uniqueKeysWithValues: ready.map { ($0.id, $0.fingerprint) }) }
+        // The first successful scan of a view establishes what is already downloaded.
+        guard auto, let previousReady else { return }
+        let pending = ready.filter { !$0.exported }
+        autoCandidates.formIntersection(pending.map(\.id))
+        for book in pending where previousReady[book.id] != book.fingerprint {
+            autoCandidates.insert(book.id)
+        }
+        let now = Date()
+        let stable = pending.filter { book in
+            autoCandidates.contains(book.id) && previousReady[book.id] == book.fingerprint
+                && (retryAfter[book.id] ?? .distantPast) <= now
+        }
+        exportBatch(stable, automatically: true)
     }
     func export(_ book: Book) {
         guard book.ready && !book.exported && !exportingBookIDs.contains(book.id) else { return }
@@ -313,6 +336,7 @@ final class ExportModel: ObservableObject {
             if response.ok, let result = response.result {
                 self.message = "已导出《\(result.title)》"
                 self.retryAfter[book.id] = nil
+                self.autoCandidates.remove(book.id)
                 self.failures[book.id] = nil
                 if let index = self.books.firstIndex(where: { $0.id == book.id }) {
                     self.books[index].exported = true
@@ -340,11 +364,12 @@ final class ExportModel: ObservableObject {
             }
         }
     }
-    func exportBatch(_ candidates: [Book]) {
+    func exportBatch(_ candidates: [Book], automatically: Bool = false) {
         guard !busy && !batchRunning && !permissionNeeded else { return }
         var seen: Set<String> = []
         queue = candidates.filter { $0.ready && !$0.exported && seen.insert($0.id).inserted }
         guard !queue.isEmpty else { return }
+        automaticBatch = automatically
         batchTotal = queue.count; batchCompleted = 0; batchFailed = 0; batchStopped = false; batchRunning = true
         advanceQueue()
     }
@@ -355,6 +380,7 @@ final class ExportModel: ObservableObject {
         }
         guard exportingBookIDs.isEmpty else { return }
         batchRunning = false
+        automaticBatch = false
         if permissionNeeded || (batchStopped && !error.isEmpty) { return }
         message = batchStopped
             ? "已停止排队，已完成 \(batchCompleted) 本"
@@ -371,17 +397,18 @@ final class ExportModel: ObservableObject {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "选择导出位置"
         if panel.runModal() == .OK, let url = panel.url {
-            output = url.path; UserDefaults.standard.set(output, forKey: "outputDirectory")
+            output = url.path; preferences.set(output, forKey: "outputDirectory")
             loadFailures()
-            previous.removeAll(); retryAfter.removeAll(); books = []
+            resetAutoTracking()
+            retryAfter.removeAll(); books = []
             restoreHistoryAndRefresh()
         }
     }
     func chooseFormat(_ format: ExportFormat) {
         guard format != outputFormat && !busy && !batchRunning else { return }
         outputFormat = format
-        UserDefaults.standard.set(format.rawValue, forKey: "exportFormat")
-        previous.removeAll()
+        preferences.set(format.rawValue, forKey: "exportFormat")
+        resetAutoTracking()
         retryAfter.removeAll()
         books = []
         loadFailures()
@@ -403,8 +430,8 @@ final class ExportModel: ObservableObject {
     func setCacheDirectory(_ path: String?) {
         guard !busy && !batchRunning && path != cacheDataDirectory else { return }
         cacheDataDirectory = path
-        UserDefaults.standard.set(path, forKey: "cacheDataDirectory")
-        previous.removeAll()
+        preferences.set(path, forKey: "cacheDataDirectory")
+        resetAutoTracking()
         retryAfter.removeAll()
         books = []
         restoreHistoryAndRefresh()
@@ -528,7 +555,6 @@ struct ContentView: View {
             .help("排序")
 
             Menu {
-                Toggle("自动导出", isOn: $model.auto)
                 Picker("同时导出", selection: $model.maxConcurrentExports) {
                     ForEach(1...8, id: \.self) { count in
                         Text("\(count) 本").tag(count)
@@ -538,7 +564,7 @@ struct ContentView: View {
                 Label("导出设置", systemImage: "slider.horizontal.3")
             }
             .accessibilityLabel("导出设置")
-            .help("设置自动导出与并发数")
+            .help("设置同时导出的书籍数量")
         }
     }
 
@@ -556,10 +582,17 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !model.lastChecked.isEmpty {
-                    Text("上次检查 \(model.lastChecked)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Toggle("自动导出", isOn: $model.auto)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .help("开启后自动导出新完成下载的书籍。")
+                    if !model.lastChecked.isEmpty {
+                        Text("上次检查 \(model.lastChecked)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .padding(.horizontal, 26)

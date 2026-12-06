@@ -6,7 +6,8 @@ struct LibraryTests {
         let suite = "weread-concurrency-tests-" + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let model = ExportModel(concurrencyPreferences: preferences)
+        let model = ExportModel(preferences: preferences)
+        precondition(!model.auto, "Auto export must default to off")
         model.start()
         precondition(model.books.count == 300)
         for category in LibraryFilter.allCases {
@@ -60,14 +61,14 @@ struct LibraryTests {
         precondition(model.books.filter(\.exported).count == 224)
         precondition(model.failures.count == 1 && model.failures["fixture:3"] != nil)
         precondition(model.error.contains("1 本导出失败"))
-        let cancelled = ExportModel(concurrencyPreferences: preferences); cancelled.start()
+        let cancelled = ExportModel(preferences: preferences); cancelled.start()
         cancelled.exportBatch(cancelled.books.filter { $0.ready && !$0.exported && cancelled.failures[$0.id] == nil })
         cancelled.stopBatch()
         precondition(cancelled.busy && cancelled.batchRunning)
         cancelled.exportBatch(cancelled.books)
         try? await Task.sleep(nanoseconds: 20_000_000)
         precondition(!cancelled.batchRunning && cancelled.books.filter(\.exported).count == 78)
-        let denied = ExportModel(concurrencyPreferences: preferences); denied.start()
+        let denied = ExportModel(preferences: preferences); denied.start()
         denied.fixtureResponse = { _, identity in
             identity == "fixture:3"
                 ? WorkerResponse(ok: false, error: "测试授权失效", kind: "permission")
@@ -76,23 +77,65 @@ struct LibraryTests {
         denied.exportBatch(denied.books.filter { $0.ready && !$0.exported })
         try? await Task.sleep(nanoseconds: 20_000_000)
         precondition(!denied.batchRunning && denied.permissionNeeded && denied.batchCompleted == 3 && !denied.busy)
-        let automatic = ExportModel(concurrencyPreferences: preferences); automatic.start(); automatic.auto = true
+        let automatic = ExportModel(preferences: preferences); automatic.start()
+        let arrivingBooks = automatic.books
+        automatic.books = []
+        automatic.auto = true
+        precondition(ExportModel(preferences: preferences).auto, "An explicit opt-in must survive reopening")
         automatic.refresh()
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        await drain(automatic)
+        automatic.books = arrivingBooks
+        automatic.refresh()
+        await drain(automatic)
         precondition(automatic.batchCompleted == 0, "New cache must stabilize before auto export")
         automatic.refresh()
-        for _ in 0..<500 {
-            if !automatic.busy && !automatic.batchRunning { break }
-            try? await Task.sleep(nanoseconds: 1_000_000)
-        }
+        await drain(automatic)
         precondition(automatic.batchTotal == 150 && automatic.batchCompleted == 150,
-                     "Auto export must drain all stable books in one queue")
+                     "Auto export must drain all stable new books in one queue")
         precondition(automatic.books.filter(\.exported).count == 224)
         automatic.refresh()
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        await drain(automatic)
         precondition(!automatic.batchRunning && automatic.batchCompleted == 150,
                      "Failed books must wait for retry cooldown")
-        let adjustable = ExportModel(concurrencyPreferences: preferences); adjustable.start()
+        let changedFormat = ExportModel(preferences: preferences)
+        changedFormat.start()
+        changedFormat.auto = true
+        let existing = changedFormat.books.first { $0.id == "fixture:4" }!
+        var downloads = [existing]
+        var formatJobs: [String] = []
+        changedFormat.fixtureResponse = { action, identity in
+            if action != "export" {
+                return WorkerResponse(ok: true, books: downloads)
+            }
+            formatJobs.append(identity!)
+            return WorkerResponse(ok: true, result: ExportResult(title: identity!, epub: "", export_path: "/tmp/fixture.txt"))
+        }
+        changedFormat.chooseFormat(changedFormat.outputFormat == .markdown ? .txt : .markdown)
+        await drain(changedFormat)
+        changedFormat.refresh()
+        await drain(changedFormat)
+        changedFormat.refresh()
+        await drain(changedFormat)
+        precondition(formatJobs.isEmpty && changedFormat.books[0].ready && !changedFormat.books[0].exported,
+                     "Switching formats must not queue books that were already downloaded")
+
+        var newDownload = existing
+        newDownload.id = "fixture:new"
+        newDownload.ready = false
+        downloads.append(newDownload)
+        changedFormat.refresh()
+        await drain(changedFormat)
+        downloads[1].ready = true
+        changedFormat.refresh()
+        await drain(changedFormat)
+        precondition(formatJobs.isEmpty, "A new download should stabilize before auto export")
+        changedFormat.refresh()
+        await drain(changedFormat)
+        precondition(formatJobs == [newDownload.id], "A newly completed download should still be auto-exported")
+        changedFormat.exportBatch(changedFormat.books.filter { $0.id == existing.id })
+        await drain(changedFormat)
+        precondition(formatJobs == [newDownload.id, existing.id], "Previously downloaded books should still export manually")
+        let adjustable = ExportModel(preferences: preferences); adjustable.start()
         precondition(adjustable.maxConcurrentExports == 3)
         adjustable.maxConcurrentExports = 1
         adjustable.exportBatch(adjustable.books.filter { $0.ready && !$0.exported })
@@ -111,7 +154,7 @@ struct LibraryTests {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
         precondition(!adjustable.busy && adjustable.batchCompleted == 150 && laterMaximum == 2)
-        precondition(ExportModel(concurrencyPreferences: preferences).maxConcurrentExports == 2,
+        precondition(ExportModel(preferences: preferences).maxConcurrentExports == 2,
                      "Concurrency selection must survive reopening the app")
         adjustable.maxConcurrentExports = 0
         precondition(adjustable.maxConcurrentExports == 1)
@@ -119,4 +162,13 @@ struct LibraryTests {
         precondition(adjustable.maxConcurrentExports == 8)
         print("PASS: 300 books, disjoint categories, multi-term search, pending-first sort, 150-item batch with failure, cancellation and permission stop")
     }
+
+    @MainActor static func drain(_ model: ExportModel) async {
+        for _ in 0..<500 {
+            if !model.busy && !model.batchRunning { return }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        preconditionFailure("Timed out waiting for the library model")
+    }
+
 }

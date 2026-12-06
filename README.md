@@ -34,7 +34,9 @@ Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Int
 2. 在微信读书的书架点击「选择」，勾选目标书籍。点击「下载到本地」和「开始下载」，等待下载完成。
 3. 双击 EXE 按向导安装，再从开始菜单打开「微信读书导出助手」。使用 ZIP 时先完整解压，再双击 `WeReadWindows.exe`，保留同目录下的 `_internal`。
 
-[观看 Windows 中文操作教程（MP4）][windows-demo]，涵盖刷新书单、选择格式、导出及查看文件。
+**Windows 中文操作教程（56 秒）**演示刷新书单、选择格式、导出及查看文件。
+
+https://github.com/user-attachments/assets/71bf42ed-2285-4180-b315-e679eeaef6c0
 
 ### macOS
 
@@ -42,7 +44,9 @@ Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Int
 2. 在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中添加助手，退出并重新打开。
 3. 打开 Mac 版微信读书，在阅读界面右上角「···」中下载目标书籍，确认显示「下载完成」。
 
-[观看 macOS 中文演示，约 45 秒][mac-demo]
+**macOS 中文操作演示（约 45 秒）**
+
+https://github.com/user-attachments/assets/086f5e96-04a0-4063-ba92-38f88f89d987
 
 ## 导出与查看
 
@@ -92,7 +96,5 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 [windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
 [windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
 [windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
-[windows-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-2.9.1-Windows-demo-zh.mp4
 [mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-macOS-arm64.dmg
-[mac-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-demo-zh.mp4
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

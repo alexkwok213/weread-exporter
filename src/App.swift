@@ -14,6 +14,8 @@ struct Book: Identifiable, Decodable {
     var epub: String
     var source_cached: Bool? = nil
     var export_path: String? = nil
+    var cached_at: Double? = nil
+    var exported_at: Double? = nil
     var exportFile: String { export_path ?? epub }
 }
 struct WorkerResponse: Decodable {
@@ -23,11 +25,13 @@ struct WorkerResponse: Decodable {
     var books: [Book]?
     var skipped: Bool?
     var result: ExportResult?
+    var warnings: [String]? = nil
 }
 struct ExportResult: Decodable {
     var title: String
     var epub: String
     var export_path: String? = nil
+    var exported_at: Double? = nil
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable {
@@ -39,6 +43,15 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 enum LibraryFilter: String, CaseIterable, Identifiable {
     case all = "全部", pending = "待导出", waiting = "未就绪", exported = "已导出", failed = "导出失败"
     var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .all: return "books.vertical"
+        case .pending: return "tray.and.arrow.up"
+        case .waiting: return "clock"
+        case .exported: return "checkmark.circle"
+        case .failed: return "exclamationmark.circle"
+        }
+    }
     func contains(_ book: Book, failed: Set<String>) -> Bool {
         switch self {
         case .all: return true
@@ -50,7 +63,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     }
 }
 enum LibrarySort: String, CaseIterable, Identifiable {
-    case pendingFirst = "未导出优先", title = "书名排序"
+    case pendingFirst = "未导出优先", title = "书名排序", newestCached = "本机加入", recentExport = "最近导出"
     var id: String { rawValue }
 }
 struct LibraryQuery {
@@ -68,6 +81,13 @@ struct LibraryQuery {
                 return book.ready ? 0 : 2
             }
             if sort == .pendingFirst, priority(a) != priority(b) { return priority(a) < priority(b) }
+            if sort == .newestCached, (a.cached_at ?? 0) != (b.cached_at ?? 0) {
+                return (a.cached_at ?? 0) > (b.cached_at ?? 0)
+            }
+            if sort == .recentExport {
+                if a.exported != b.exported { return a.exported }
+                if (a.exported_at ?? 0) != (b.exported_at ?? 0) { return (a.exported_at ?? 0) > (b.exported_at ?? 0) }
+            }
             let order = a.title.localizedStandardCompare(b.title)
             return order == .orderedSame ? a.id < b.id : order == .orderedAscending
         }
@@ -76,6 +96,29 @@ struct LibraryQuery {
 struct BookFailure: Codable {
     var fingerprint: String
     var message: String
+}
+
+struct MacRelease: Decodable {
+    struct Asset: Decodable { let name: String }
+    let tag_name: String
+    let draft: Bool
+    let prerelease: Bool
+    let assets: [Asset]
+
+    static let project = "https://github.com/alexkwok213/weread-exporter"
+    static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+
+    static func latest(from data: Data) throws -> String? {
+        try JSONDecoder().decode([Self].self, from: data).compactMap { release -> String? in
+            guard !release.draft, !release.prerelease, release.tag_name.hasPrefix("v") else { return nil }
+            let version = String(release.tag_name.dropFirst())
+            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts.allSatisfy({ Int($0) != nil }),
+                  release.assets.contains(where: { $0.name == "WeReadExporter-\(version)-macOS-arm64.dmg" })
+            else { return nil }
+            return version
+        }.max { $0.compare($1, options: .numeric) == .orderedAscending }
+    }
 }
 
 @MainActor
@@ -88,6 +131,11 @@ final class ExportModel: ObservableObject {
     @Published var auto: Bool { didSet { UserDefaults.standard.set(auto, forKey: "autoExport") } }
     @Published var output: String
     @Published private(set) var outputFormat: ExportFormat
+    @Published private(set) var cacheDataDirectory = UserDefaults.standard.string(forKey: "cacheDataDirectory")
+    @Published var updateMessage = ""
+    @Published var newestVersion: String?
+    @Published var showingUpdate = false
+    @Published var checkingUpdate = false
     @Published var lastChecked = ""
     @Published var failures: [String: BookFailure] = [:]
     @Published var exportingBookIDs: Set<String> = []
@@ -163,7 +211,7 @@ final class ExportModel: ObservableObject {
             message = "界面测试 · 300 本模拟书籍"; return
         }
         #endif
-        refresh()
+        restoreHistoryAndRefresh()
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in if let s = self, s.auto { s.refresh() } }
         }
@@ -183,6 +231,7 @@ final class ExportModel: ObservableObject {
         #endif
         let destination = output
         let format = outputFormat.rawValue
+        let cacheData = cacheDataDirectory
         let resources = Bundle.main.resourceURL!
         DispatchQueue.global(qos: .utility).async {
             let response: WorkerResponse
@@ -192,20 +241,21 @@ final class ExportModel: ObservableObject {
                 var args = ["-I", resources.appendingPathComponent("worker.py").path, action,
                             "--output", destination, "--format", format]
                 if let identity { args += ["--id", identity] }
+                if let cacheData { args += ["--data", cacheData] }
                 // -I intentionally omits the script directory; add the trusted bundled modules explicitly.
                 args = ["-I", "-B", "-c", "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_path(sys.argv.pop(1),run_name='__main__')", resources.path] + Array(args.dropFirst())
                 process.arguments = args
                 var environment = ProcessInfo.processInfo.environment
                 environment["PYTHONHOME"] = nil; environment["PYTHONPATH"] = nil
                 process.environment = environment
-                let stdout = Pipe(); let stderr = Pipe()
-                process.standardOutput = stdout; process.standardError = stderr
+                let stdout = Pipe()
+                process.standardOutput = stdout
+                process.standardError = FileHandle.nullDevice
                 try process.run()
                 let data = stdout.fileHandleForReading.readDataToEndOfFile()
-                let diagnostic = stderr.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 if process.terminationStatus != 0 {
-                    throw NSError(domain: "Worker", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: String(data: diagnostic, encoding: .utf8) ?? "导出程序未能启动"])
+                    throw NSError(domain: "Worker", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "导出程序退出（\(process.terminationStatus)）"])
                 }
                 response = try JSONDecoder().decode(WorkerResponse.self, from: data)
             } catch {
@@ -220,8 +270,17 @@ final class ExportModel: ObservableObject {
         permissionNeeded = response.kind == "permission"
         message = "需要处理后重试"
     }
+    func restoreHistoryAndRefresh() {
+        message = "正在读取本机下载…"
+        perform(action: "history") { [weak self] response in
+            guard let self else { return }
+            if response.ok { self.books = response.books ?? [] }
+            self.refresh()
+        }
+    }
     func refresh() {
         guard !busy && !batchRunning else { return }
+        message = "正在读取本机下载…"
         perform(action: "scan") { [weak self] response in
             guard let self else { return }
             guard response.ok else { self.handleError(response); return }
@@ -230,7 +289,7 @@ final class ExportModel: ObservableObject {
                 self.books.contains { $0.id == id && !$0.exported && $0.fingerprint == failure.fingerprint }
             }
             self.saveFailures()
-            if self.permissionNeeded { self.error = "" }
+            self.error = (response.warnings ?? []).joined(separator: " ")
             self.permissionNeeded = false
             self.lastChecked = Date().formatted(date: .omitted, time: .standard)
             self.message = self.books.isEmpty ? "尚未发现本机下载的电子书" : "已识别 \(self.books.count) 本书（含历史导出）"
@@ -257,8 +316,14 @@ final class ExportModel: ObservableObject {
                     self.books[index].exported = true
                     self.books[index].epub = result.epub
                     self.books[index].export_path = result.export_path
+                    self.books[index].exported_at = result.exported_at
                     self.books[index].status = "已导出"
                 }
+            } else if response.kind == "busy" {
+                self.handleError(response)
+                self.retryAfter[book.id] = Date().addingTimeInterval(15)
+                self.batchStopped = true
+                self.queue.removeAll()
             } else {
                 self.handleError(response)
                 self.failures[book.id] = BookFailure(fingerprint: book.fingerprint, message: response.error ?? self.error)
@@ -274,7 +339,7 @@ final class ExportModel: ObservableObject {
         }
     }
     func exportBatch(_ candidates: [Book]) {
-        guard !busy && !batchRunning else { return }
+        guard !busy && !batchRunning && !permissionNeeded else { return }
         var seen: Set<String> = []
         queue = candidates.filter { $0.ready && !$0.exported && seen.insert($0.id).inserted }
         guard !queue.isEmpty else { return }
@@ -288,7 +353,7 @@ final class ExportModel: ObservableObject {
         }
         guard exportingBookIDs.isEmpty else { return }
         batchRunning = false
-        if permissionNeeded { return }
+        if permissionNeeded || (batchStopped && !error.isEmpty) { return }
         message = batchStopped
             ? "已停止排队，已完成 \(batchCompleted) 本"
             : "批量完成：成功 \(batchCompleted - batchFailed) 本，失败 \(batchFailed) 本"
@@ -300,12 +365,14 @@ final class ExportModel: ObservableObject {
         advanceQueue()
     }
     func chooseOutput() {
+        guard !busy && !batchRunning else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.prompt = "选择导出位置"
         if panel.runModal() == .OK, let url = panel.url {
             output = url.path; UserDefaults.standard.set(output, forKey: "outputDirectory")
             loadFailures()
-            previous.removeAll(); books = []; refresh()
+            previous.removeAll(); retryAfter.removeAll(); books = []
+            restoreHistoryAndRefresh()
         }
     }
     func chooseFormat(_ format: ExportFormat) {
@@ -316,7 +383,60 @@ final class ExportModel: ObservableObject {
         retryAfter.removeAll()
         books = []
         loadFailures()
-        refresh()
+        #if DEBUG
+        if fixtureMode { refresh(); return }
+        #endif
+        restoreHistoryAndRefresh()
+    }
+    func chooseCache() {
+        guard !busy && !batchRunning else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "请选择包含 Library 和 Documents 的微信读书 Data 文件夹"
+        if panel.runModal() == .OK, let url = panel.url {
+            setCacheDirectory(url.path)
+        }
+    }
+    func setCacheDirectory(_ path: String?) {
+        guard !busy && !batchRunning && path != cacheDataDirectory else { return }
+        cacheDataDirectory = path
+        UserDefaults.standard.set(path, forKey: "cacheDataDirectory")
+        previous.removeAll()
+        retryAfter.removeAll()
+        books = []
+        restoreHistoryAndRefresh()
+    }
+    func checkForUpdates() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        newestVersion = nil
+        Task {
+            defer { checkingUpdate = false; showingUpdate = true }
+            do {
+                let url = URL(string: "https://api.github.com/repos/alexkwok213/weread-exporter/releases?per_page=100")!
+                let request = URLRequest(url: url, timeoutInterval: 10)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let latest = try MacRelease.latest(from: data)
+                else {
+                    updateMessage = "暂时无法获取 Mac 发布信息。你可以打开发布页查看。"
+                    return
+                }
+                if latest.compare(MacRelease.current, options: .numeric) == .orderedDescending {
+                    newestVersion = latest
+                    updateMessage = "Mac 版 \(latest) 已发布，当前版本为 \(MacRelease.current)。"
+                } else {
+                    updateMessage = "当前 Mac 版 \(MacRelease.current) 无需更新。"
+                }
+            } catch {
+                updateMessage = "暂时无法连接 GitHub。你可以打开发布页查看。"
+            }
+        }
+    }
+    func showReleases() {
+        let page = newestVersion.map { "/releases/tag/v" + $0 } ?? "/releases"
+        NSWorkspace.shared.open(URL(string: MacRelease.project + page)!)
     }
     func showOutput() {
         let url = URL(fileURLWithPath: output)
@@ -330,8 +450,9 @@ final class ExportModel: ObservableObject {
 }
 
 struct ContentView: View {
-    @StateObject private var model = ExportModel()
-    @State private var filter: LibraryFilter = .all
+    @ObservedObject var model: ExportModel
+    @State private var selectedFilter: LibraryFilter? = .all
+    private var filter: LibraryFilter { selectedFilter ?? .all }
     @State private var search = ""
     @State private var sort: LibrarySort = .pendingFirst
     @State private var selectedBook: Book.ID?
@@ -354,6 +475,33 @@ struct ContentView: View {
         return book.ready ? .blue : .secondary
     }
     var body: some View {
+        HStack(spacing: 0) {
+            List(selection: $selectedFilter) {
+                Section("书库") {
+                    ForEach(LibraryFilter.allCases) { category in
+                        HStack {
+                            Label(category.rawValue, systemImage: category.icon)
+                            Spacer()
+                            Text(count(category).formatted()).monospacedDigit().foregroundStyle(.secondary)
+                        }.tag(category)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .frame(width: 156)
+            Divider()
+            shelf
+        }
+        .frame(minWidth: 960, minHeight: 560)
+        .onAppear { model.start() }
+        .alert("检查 Mac 更新", isPresented: $model.showingUpdate) {
+            Button("打开发布页") { model.showReleases() }
+            Button("关闭", role: .cancel) {}
+        } message: {
+            Text(model.updateMessage)
+        }
+    }
+    private var shelf: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Image(systemName: "books.vertical.fill").font(.system(size: 28)).foregroundStyle(.blue)
@@ -368,16 +516,11 @@ struct ContentView: View {
                     }
                 }.fixedSize()
                     .help("调整后立即用于后续任务，正在导出的书籍不会中断。")
-                Toggle("自动导出", isOn: $model.auto).toggleStyle(.switch).fixedSize()
-                    .help("应用打开时，每 15 秒检查新下载；内容齐全并稳定后自动导出。")
+                Button("自动导出：\(model.auto ? "开启" : "关闭")") { model.auto.toggle() }
+                    .help("开启后每 15 秒检查本机下载，内容齐全并稳定后自动导出。")
                 Button("刷新书籍") { model.refresh() }.disabled(model.busy || model.batchRunning)
             }
             Divider()
-            Picker("书籍分类", selection: $filter) {
-                ForEach(LibraryFilter.allCases) { category in
-                    Text("\(category.rawValue) \(count(category))").tag(category)
-                }
-            }.pickerStyle(.segmented).labelsHidden()
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -404,7 +547,10 @@ struct ContentView: View {
                 }
                 if model.busy { ProgressView().controlSize(.small) }
             }
-            if model.books.isEmpty {
+            if model.books.isEmpty && model.busy {
+                Text("正在读取本机下载…").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.books.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: model.permissionNeeded ? "lock.shield" : "arrow.down.book")
                         .font(.largeTitle).foregroundStyle(.secondary)
@@ -432,7 +578,7 @@ struct ContentView: View {
                             Text(status(book)).foregroundStyle(color(book))
                             if book.source_cached == false {
                                 Text("缓存已移除 · 导出文件已保留").font(.caption2).foregroundStyle(.secondary)
-                            } else {
+                            } else if book.source_cached == true {
                                 Text("\(book.downloaded)/\(book.expected) 个正文文件").font(.caption2).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical, 3)
@@ -448,7 +594,9 @@ struct ContentView: View {
                                 .controlSize(.small).disabled(model.busy || model.batchRunning || !book.ready)
                         }
                     }.width(80)
-                }.tableStyle(.inset(alternatesRowBackgrounds: true))
+                }
+                .tableStyle(.inset(alternatesRowBackgrounds: true))
+                .id([filter.rawValue, search, sort.rawValue])
             }
             Divider()
             if let id = selectedBook, let book = visibleBooks.first(where: { $0.id == id }) {
@@ -474,7 +622,7 @@ struct ContentView: View {
                         Button("打开权限设置") { model.settings() }
                         Button("显示此应用") { model.showApp() }
                     } else {
-                        Button("查看失败") { filter = .failed; search = "" }.controlSize(.small)
+                        Button("查看失败") { selectedFilter = .failed; search = "" }.controlSize(.small)
                     }
                 }
             }
@@ -492,16 +640,47 @@ struct ContentView: View {
             if !model.lastChecked.isEmpty {
                 Text("上次检查：\(model.lastChecked)").font(.caption2).foregroundStyle(.secondary)
             }
-        }.padding(20).frame(minWidth: 800, minHeight: 570).onAppear { model.start() }
+        }
+        .padding(18)
+        .onChange(of: selectedFilter) { _ in selectedBook = nil }
+        .onChange(of: search) { _ in selectedBook = nil }
+        .onChange(of: sort) { _ in selectedBook = nil }
+        .onChange(of: model.outputFormat) { _ in selectedBook = nil }
     }
 }
 
 @main
 struct WeReadExporterApp: App {
+    @StateObject private var model = ExportModel()
+
     var body: some Scene {
-        WindowGroup { ContentView() }
-            .windowStyle(.titleBar)
-            .defaultSize(width: 960, height: 680)
-            .commands { CommandGroup(replacing: .newItem) {} }
+        Window("微信读书导出助手", id: "library") {
+            ContentView(model: model)
+        }
+        .windowStyle(.titleBar)
+        .defaultSize(width: 1060, height: 680)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("更改导出位置…") { model.chooseOutput() }
+                    .disabled(model.busy || model.batchRunning)
+                Button("打开导出文件夹") { model.showOutput() }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                Divider()
+                Button("选择缓存文件夹…") { model.chooseCache() }
+                    .disabled(model.busy || model.batchRunning)
+                Button("恢复默认缓存位置") { model.setCacheDirectory(nil) }
+                    .disabled(model.cacheDataDirectory == nil || model.busy || model.batchRunning)
+            }
+            CommandGroup(after: .toolbar) {
+                Button("刷新书籍") { model.refresh() }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(model.busy || model.batchRunning)
+            }
+            CommandGroup(replacing: .help) {
+                Button("检查 Mac 更新…") { model.checkForUpdates() }
+                    .disabled(model.checkingUpdate)
+                Button("GitHub 发布页") { model.showReleases() }
+            }
+        }
     }
 }

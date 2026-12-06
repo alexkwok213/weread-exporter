@@ -33,9 +33,16 @@ macos.mkdir(parents=True)
 subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target',
     platform.machine() + '-apple-macos13.0', str(ROOT / 'src/App.swift'),
     '-o', str(macos / 'WeReadExporter')], check=True)
-for name in ('worker.py', 'export_core.py', 'xhtml_compat.py', 'text_export.py'):
+for name in ('worker.py', 'export_core.py', 'xhtml_compat.py', 'text_export.py', 'mac_cli.py'):
     shutil.copy2(ROOT / 'src' / name, resources / name)
 shutil.copy2(ROOT / 'AppIcon.icns', resources / 'AppIcon.icns')
+cli = resources / 'weread-exporter'
+cli.write_text(r'''#!/bin/sh
+set -eu
+resources=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+exec "$resources/Python/bin/python3" -I -B -c 'import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("mac_cli",run_name="__main__")' "$resources" "$@"
+''', encoding='utf-8')
+cli.chmod(0o755)
 # Preserve runtime libraries and license files; omit unrelated installed packages.
 shutil.copytree(runtime, resources / 'Python', symlinks=True,
     ignore=shutil.ignore_patterns('site-packages', '__pycache__', '*.pyc'))
@@ -47,7 +54,7 @@ subprocess.run([str(bundled), '-I', '-B', '-c',
     cwd=app, check=True)
 info = {'CFBundleName': '微信读书导出助手', 'CFBundleDisplayName': '微信读书导出助手',
     'CFBundleExecutable': 'WeReadExporter', 'CFBundleIdentifier': 'io.github.alexkwok213.WeReadExporter',
-    'CFBundleVersion': '13', 'CFBundleShortVersionString': '2.5.2',
+    'CFBundleVersion': '14', 'CFBundleShortVersionString': '2.10.0',
     'CFBundleIconFile': 'AppIcon.icns', 'CFBundlePackageType': 'APPL',
     'LSMinimumSystemVersion': '13.0', 'NSHighResolutionCapable': True,
     'NSPrincipalClass': 'NSApplication',

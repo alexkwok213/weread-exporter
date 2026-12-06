@@ -1,6 +1,6 @@
 """Local WeRead cache discovery and export. No account credentials or AI."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -19,9 +19,25 @@ from text_export import FORMATS, existing_export
 
 DATA = Path.home() / 'Library/Containers/com.tencent.weread/Data'
 SUPPORT = Path.home() / 'Library/Application Support/WeReadExporter'
+DEFAULT_OUTPUT = Path.home() / 'Downloads/微信读书导出'
 
 class ExportError(Exception):
     pass
+
+
+class BusyError(ExportError):
+    pass
+
+
+@contextmanager
+def writer_session(statefile, shared=False):
+    statefile.parent.mkdir(parents=True, exist_ok=True)
+    with (statefile.parent / (statefile.name + '.writer.lock')).open('a') as lock:
+        try:
+            fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise BusyError('桌面助手或命令行正在导出，请稍后重试') from exc
+        yield
 
 def read_paths(blob, fallback):
     paths=[]
@@ -44,38 +60,86 @@ def read_paths(blob, fallback):
         result.append(decoded+('#'+url.fragment if url.fragment else ''))
     return result
 
-def snapshot_query(account):
-    source=DATA / 'Documents' / ('WeReadDB_'+account+'.db')
-    if not source.is_file():raise ExportError('找不到微信读书目录数据库')
-    with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
-        target=Path(tmp)/source.name
-        tracked=[source,Path(str(source)+'-wal')]
-        for attempt in range(3):
-            before=[(p.stat().st_size,p.stat().st_mtime_ns) if p.exists() else None for p in tracked]
-            for p in tracked:
-                dest=Path(tmp)/p.name
-                if p.exists():shutil.copyfile(p,dest)
-                elif dest.exists():dest.unlink()
-            after=[(p.stat().st_size,p.stat().st_mtime_ns) if p.exists() else None for p in tracked]
-            if before==after:break
-        else:raise ExportError('微信读书正在更新目录，请稍后重试')
-        with closing(sqlite3.connect(target)) as db:
-            db.execute('pragma query_only=on')
-            books=db.execute('select bookId,title,author,isbn,publisher,chapterSize,format from WRBook').fetchall()
-            columns={row[1] for row in db.execute('pragma table_info(WRChapter)')}
-            uid='chapterUid' if 'chapterUid' in columns else 'NULL'
-            chapters=db.execute('select bookId,chapterIdx,title,indentLevel,relativePath,relativePaths,'+uid+' from WRChapter order by chapterIdx').fetchall()
-        return books,chapters
+def file_stamp(path):
+    try:
+        stat = path.stat()
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+    except FileNotFoundError:
+        return None
 
-def discover():
-    library=DATA/'Library'
-    # Explicit directory read lets TCC denials reach the UI instead of showing an empty list.
-    accounts=[p for p in library.iterdir() if p.is_dir() and p.name.isdigit() and (p/'Books').is_dir()]
+
+def snapshot_query(account, data=None, book_ids=None):
+    source = (data or DATA) / 'Documents' / ('WeReadDB_' + account + '.db')
+    tracked = [source, Path(str(source) + '-wal')]
+    with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
+        target = Path(tmp) / source.name
+        for attempt in range(3):
+            before = [file_stamp(p) for p in tracked]
+            try:
+                if before[0] is None:
+                    raise FileNotFoundError(source)
+                for path, stamp in zip(tracked, before):
+                    dest = Path(tmp) / path.name
+                    if stamp is not None:
+                        shutil.copyfile(path, dest)
+                    else:
+                        dest.unlink(missing_ok=True)
+                if before == [file_stamp(p) for p in tracked]:
+                    with closing(sqlite3.connect(target)) as db:
+                        db.execute('pragma query_only=on')
+                        # Bound parameters keep the targeted path independent of the rest of the library.
+                        ids = sorted(book_ids) if book_ids and len(book_ids) <= 500 else []
+                        where = ' where bookId in (' + ','.join('?' for _ in ids) + ')' if ids else ''
+                        book_columns = {row[1] for row in db.execute('pragma table_info(WRBook)')}
+                        cover = 'coverUrl' if 'coverUrl' in book_columns else 'NULL'
+                        books = db.execute('select bookId,title,author,isbn,publisher,chapterSize,format,'
+                                           + cover + ' from WRBook' + where, ids).fetchall()
+                        columns = {row[1] for row in db.execute('pragma table_info(WRChapter)')}
+                        uid = 'chapterUid' if 'chapterUid' in columns else 'NULL'
+                        chapters = db.execute('select bookId,chapterIdx,title,indentLevel,relativePath,relativePaths,'
+                                              + uid + ' from WRChapter' + where + ' order by chapterIdx', ids).fetchall()
+                    return books, chapters
+            except (FileNotFoundError, sqlite3.DatabaseError):
+                if attempt == 2:
+                    raise
+            time.sleep(0.05)
+    raise ExportError('微信读书正在更新目录，请稍后重试')
+
+
+def discover(identities=None, data=None, warnings=None):
+    library = (data or DATA) / 'Library'
+    # An explicit read lets TCC denials reach the UI.
+    try:
+        accounts = [p for p in library.iterdir() if p.name.isascii() and p.name.isdigit()]
+    except FileNotFoundError:
+        if data is not None:
+            raise ExportError('请选择包含 Library 和 Documents 的微信读书 Data 文件夹')
+        return []
+    targets = {}
+    for identity in identities or ():
+        account, _, book_id = identity.partition(':')
+        targets.setdefault(account, set()).add(book_id)
     result=[]
     for account in accounts:
-        bookdirs={p.name:p for p in (account/'Books').iterdir() if p.is_dir() and p.name.isdigit()}
-        if not bookdirs:continue
-        books,allchapters=snapshot_query(account.name)
+        if identities is not None and account.name not in targets:
+            continue
+        root = account / 'Books'
+        try:
+            folders = ((root / bid for bid in targets[account.name]) if identities is not None else root.iterdir())
+            bookdirs = {p.name:p for p in folders if p.name.isascii() and p.name.isdigit() and p.is_dir()}
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not bookdirs:
+            continue
+        try:
+            books, allchapters = snapshot_query(account.name, data, bookdirs if identities is not None else None)
+        except (ExportError, FileNotFoundError, sqlite3.DatabaseError):
+            if warnings is None:
+                raise
+            message = '部分微信读书目录暂时无法读取，稍后重试会自动更新。'
+            if message not in warnings:
+                warnings.append(message)
+            continue
         catalog={row[0]:row for row in books}
         chapters={}
         for bid,index,title,level,fallback,blob,uid in allchapters:
@@ -102,6 +166,8 @@ def discover():
                 metadata={'title':title,'author':row[2] or '', 'isbn':row[3] or '', 'publisher':row[4] or '', 'chapters':ch}
                 if row[6]=='txt':metadata['format']='txt'
                 item['metadata']=metadata
+                stat = folder.stat()
+                item['cached_at'] = getattr(stat, 'st_birthtime', stat.st_mtime)
                 expected={p.split('#',1)[0] for c in ch for p in c['paths']}
                 if row[6]=='txt':
                     actual={c['paths'][0] for c in ch if c['paths'] and (folder/c['source']).is_file()}
@@ -118,7 +184,11 @@ def discover():
                         stat=p.stat();h.update(str(p.relative_to(folder)).encode());h.update(str((stat.st_size,stat.st_mtime_ns)).encode())
                         if not stat.st_size:raise ExportError('正在下载正文文件')
                 item['fingerprint']=h.hexdigest();item['ready']=True;item['status']='下载完成，可导出'
+                # Cover metadata is optional and must not invalidate existing EPUB history on upgrade.
+                if row[7]:
+                    metadata['cover_url'] = row[7]
             except ExportError as error:item['status']=str(error)
+            except FileNotFoundError:item['status']='微信读书正在更新下载，稍后重试'
             result.append(item)
     return result
 
@@ -137,41 +207,50 @@ def annotate(items, output, state, output_format='epub'):
         path = existing_export(saved) if item['fingerprint'] == saved.get('fingerprint') else ''
         item['exported'] = bool(path)
         item['epub'] = path if output_format == 'epub' else ''
-        item['export_path'] = path if output_format != 'epub' else ''
-        if item['exported']:item['status']='已导出'
+        item['export_path'] = path
+        if path:
+            item['status'] = '已导出'
+            item['exported_at'] = saved.get('exported_at')
     return items
 
-def scan_books(output, state, output_format='epub'):
-    items = annotate(list(discover()), output, state, output_format)
-    current={item['id'] for item in items}
+
+def history_books(output, state, output_format='epub', identities=None, *, scanned=False):
     prefix = '' if output_format == 'epub' else output_format + '|'
-    for key,saved in state.items():
+    for key, saved in state.items():
         if not key.startswith(prefix):
             continue
         identity, separator, destination = key[len(prefix):].partition('|')
-        if not separator or destination != str(output) or identity in current:
+        if not separator or destination != str(output) or (identities is not None and identity not in identities):
             continue
         path = existing_export(saved)
         if not path:
             continue
-        items.append({'id':identity,'book_id':saved.get('book_id',identity.split(':')[-1]),
+        yield {'id':identity,'book_id':saved.get('book_id',identity.split(':')[-1]),
             'title':saved['title'],'author':saved.get('author',''),'ready':False,
-            'status':'原缓存已移除，导出文件已保留','downloaded':0,
-            'expected':saved.get('cached_xhtml_files',0),'fingerprint':saved.get('fingerprint',''),
+            'status':'原缓存已移除，导出文件已保留' if scanned else '已导出',
+            'downloaded':0,'expected':saved.get('cached_xhtml_files',0),'fingerprint':saved.get('fingerprint',''),
             'exported':True,'epub':path if output_format == 'epub' else '',
-            'export_path':path if output_format != 'epub' else '', 'source_cached':False})
-        current.add(identity)
+            'export_path':path, 'source_cached':False if scanned else None,
+            'cached_at':saved.get('cached_at'), 'exported_at':saved.get('exported_at')}
+
+
+def scan_books(output, state, output_format='epub', identities=None, data=None, warnings=None):
+    items = annotate(list(discover(identities, data, warnings)), output, state, output_format)
+    current = {item['id'] for item in items}
+    items.extend(item for item in history_books(output, state, output_format, identities, scanned=not warnings)
+                 if item['id'] not in current)
     return items
 
-def export_one(identity, output, statefile, cache, seed, output_format='epub'):
+
+def export_one(identity, output, statefile, cache, seed, output_format='epub', data=None):
     locks=statefile.parent/'locks';locks.mkdir(parents=True,exist_ok=True)
     digest=hashlib.sha256(identity.encode()).hexdigest()
     with (locks/(digest+'.lock')).open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        return _export_one(identity, output, statefile, cache, seed, output_format)
+        return _export_one(identity, output, statefile, cache, seed, output_format, data)
 
-def _export_one(identity, output, statefile, cache, seed, output_format='epub'):
-    items=discover();item=next((i for i in items if i['id']==identity),None)
+def _export_one(identity, output, statefile, cache, seed, output_format, data):
+    items=discover({identity}, data);item=next((i for i in items if i['id']==identity),None)
     if not item:raise ExportError('这本书已不在本机缓存中')
     if not item['ready']:raise ExportError(item['status'])
     state=state_load(statefile)
@@ -184,41 +263,59 @@ def _export_one(identity, output, statefile, cache, seed, output_format='epub'):
                 dest=cache/folder.name;dest.mkdir(parents=True,exist_ok=True)
                 for p in folder.iterdir():
                     if p.is_file() and not (dest/p.name).exists():core.write_image_cache(dest/p.name,p.read_bytes())
-    core.BOOKS={item['book_id']:item['metadata']}
-    result = core.export_book(item['book_id'], Path(item['root']), output, cache, True, output_format)
-    after=next((i for i in discover() if i['id']==identity),None)
-    if not after or after['fingerprint']!=item['fingerprint']:
+    result = core.export_book(item['book_id'], Path(item['root']), output, cache, True, output_format,
+                              metadata=item['metadata'])
+    try:
+        after = next(iter(discover({identity}, data)), None)
+        if not after or after['fingerprint'] != item['fingerprint']:
+            raise ExportError('下载内容发生变化，已取消本次导出，稍后将重试')
+        result.update(fingerprint=item['fingerprint'], exported_at=time.time(), cached_at=item.get('cached_at'))
+        with (statefile.parent / 'export.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = state_load(statefile)
+            state[key] = result
+            temp = statefile.with_suffix('.tmp')
+            temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+            temp.replace(statefile)
+    except Exception:
         path = Path(result.get('export_path') or result['epub'])
         if output_format == 'markdown':
             folder = path.parent
             if not folder.is_symlink() and folder.resolve().parent == output.resolve():
                 shutil.rmtree(folder)
         else:
-            path.unlink()
-        raise ExportError('下载内容发生变化，已取消本次导出，稍后将重试')
-    result['fingerprint']=item['fingerprint'];result['exported_at']=time.time()
-    with (statefile.parent/'export.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        state=state_load(statefile)
-        state[key]=result
-        temp=statefile.with_suffix('.tmp');temp.write_text(json.dumps(state,ensure_ascii=False,indent=2));temp.replace(statefile)
+            path.unlink(missing_ok=True)
+        raise
     return {'skipped':False,'result':result}
+
+def public_book(item):
+    return {key: value for key, value in item.items() if key not in ('root', 'account', 'metadata')}
+
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['scan','export'])
-    parser.add_argument('--id');parser.add_argument('--output',type=Path,default=Path.home()/'Downloads/微信读书导出')
+    parser.add_argument('action',choices=['history','scan','export'])
+    parser.add_argument('--id');parser.add_argument('--output',type=Path,default=DEFAULT_OUTPUT)
     parser.add_argument('--format', choices=FORMATS, default='epub')
     parser.add_argument('--state',type=Path,default=SUPPORT/'state.json')
     parser.add_argument('--cache',type=Path,default=SUPPORT/'images')
     parser.add_argument('--seed',type=Path,default=Path(__file__).parent/'image_seed')
+    parser.add_argument('--data', type=Path)
     args=parser.parse_args()
     output=args.output.resolve()
     try:
-        if args.action=='scan':response={'books':scan_books(output,state_load(args.state),args.format)}
+        if args.action == 'history':
+            response = {'books': list(history_books(output, state_load(args.state), args.format))}
+        elif args.action == 'scan':
+            warnings = []
+            books = scan_books(output, state_load(args.state), args.format, data=args.data, warnings=warnings)
+            response = {'books': [public_book(book) for book in books], 'warnings': warnings}
         else:
-            response=export_one(args.id,output,args.state,args.cache,args.seed,args.format)
+            with writer_session(args.state, shared=True):
+                response = export_one(args.id, output, args.state, args.cache, args.seed, args.format, args.data)
         print(json.dumps({'ok':True,**response},ensure_ascii=False))
+    except BusyError as error:
+        print(json.dumps({'ok':False,'kind':'busy','error':str(error)},ensure_ascii=False))
     except PermissionError:
         print(json.dumps({'ok':False,'kind':'permission','error':'需要允许“微信读书导出助手”读取微信读书缓存。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中添加此应用，然后退出并重新打开。'},ensure_ascii=False))
     except subprocess.CalledProcessError:

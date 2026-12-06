@@ -107,6 +107,51 @@ def image_files(book):
             if folder.is_dir() and folder.name in ('Images', 'images')
             for path in folder.iterdir() if path.is_file()]
 
+XLINK_HREF = '{http://www.w3.org/1999/xlink}href'
+COVER_PAGES = {'cover.xhtml', 'cover.html', 'coverpage.xhtml', 'coverpage.html',
+               'frontcover.xhtml', 'frontcover.html'}
+
+
+def catalogue_cover(url, local_images, cache, fetch):
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    hosts = {'res.weread.qq.com', 'cdn.weread.qq.com', 'wfqqreader-1252317822.image.myqcloud.com',
+             'weread-1258476243.file.myqcloud.com', 'weread-picture-1258476243.file.myqcloud.com',
+             'rescdn.qqmail.com'}
+    if parsed.scheme != 'https' or parsed.hostname not in hosts or parsed.username or parsed.password:
+        return None
+    key = hashlib.md5(url.encode()).hexdigest()
+    saved = cache / key
+    path = local_images.get(key, saved)
+    try:
+        if path.is_file():
+            content = path.read_bytes()
+        elif fetch:
+            content = subprocess.run(['/usr/bin/curl', '--fail', '--silent', '--show-error',
+                                      '--connect-timeout', '4', '--max-time', '8',
+                                      '--max-filesize', '12582912', '--', url],
+                                     capture_output=True, check=True).stdout
+        else:
+            return None
+        mime, suffix = image_type(content)
+        if mime not in ('image/jpeg', 'image/png'):
+            return None
+        if not path.is_file():
+            write_image_cache(saved, content)
+        return content, mime, suffix
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        # EPUB text remains exportable when the optional catalogue image is unavailable.
+        return None
+
+
+def tiny_png(content):
+    return content.startswith(b'\x89PNG\r\n\x1a\n') and content[16:24] == b'\0\0\0\1' * 2
+
+
 @contextmanager
 def publish_lock(output):
     with (output / '.publish.lock').open('a') as lock:
@@ -114,10 +159,11 @@ def publish_lock(output):
         yield
 
 
-def export_book(book_id, root, output, cache, fetch_missing=False, output_format='epub'):
+def export_book(book_id, root, output, cache, fetch_missing=False, output_format='epub', *, metadata=None):
     if output_format not in FORMATS:
         raise ValueError('不支持的导出格式')
-    metadata = BOOKS[book_id]
+    if metadata is None:
+        metadata = BOOKS[book_id]
     book = root / book_id
     account = root.parent.name
     hashes = {}
@@ -346,15 +392,44 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
         ET.SubElement(point, '{' + NCX + '}content', {'src': chapter['paths'][0]})
     resources['toc.ncx'], media['toc.ncx'] = xml(ncx), 'application/x-dtbncx+xml'
 
-    cover_path = next((name for name in ('Text/cover.xhtml', 'cover.xhtml',
-                       'Text/coverpage.html', 'coverpage.html', 'Text/cover.html', 'cover.html')
-                       if name in docs), None)
-    cover_doc = docs.get(cover_path)
-    cover_image = None
-    if cover_doc is not None:
-        cover_node = next((e for e in cover_doc.iter() if e.tag.rsplit('}', 1)[-1] == 'img'), None)
-        if cover_node is not None:
-            cover_image = posixpath.normpath(posixpath.join(posixpath.dirname(cover_path), cover_node.get('src', '')))
+    cover_image, cover_node, cover_page = None, None, None
+    for path, doc in docs.items():
+        if posixpath.basename(path).lower() not in COVER_PAGES:
+            continue
+        for node in doc.iter():
+            if not isinstance(node.tag, str) or node.tag.rsplit('}', 1)[-1] not in ('img', 'image'):
+                continue
+            attr = next((attr for attr in ('src', 'href', XLINK_HREF) if attr in node.attrib), 'src')
+            if cover_node is None:
+                cover_node, cover_page, cover_attribute = node, path, attr
+            ref = urllib.parse.urlsplit(node.get(attr, ''))
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), urllib.parse.unquote(ref.path)))
+            if not ref.scheme and not ref.netloc and media.get(target, '').startswith('image/'):
+                cover_image, cover_node, cover_page, cover_attribute = target, node, path, attr
+                break
+        if cover_image:
+            break
+
+    inserted_cover = None
+    if not cover_image or tiny_png(resources[cover_image]):
+        cover = catalogue_cover(metadata.get('cover_url'), cached, cache / book_id, fetch_missing)
+        if cover:
+            content, mime, suffix = cover
+            cover_image = 'weread_exporter/cover' + suffix
+            resources[cover_image], media[cover_image] = content, mime
+            if cover_node is None:
+                inserted_cover = 'weread_exporter/cover.xhtml'
+                document = ET.Element('{' + XHTML + '}html')
+                head = ET.SubElement(document, '{' + XHTML + '}head')
+                ET.SubElement(head, '{' + XHTML + '}title').text = '封面'
+                body = ET.SubElement(document, '{' + XHTML + '}body')
+                cover_node = ET.SubElement(body, '{' + XHTML + '}img', {'alt': '封面'})
+                cover_page, cover_attribute = inserted_cover, 'src'
+            else:
+                document = docs[cover_page]
+            cover_node.set(cover_attribute, posixpath.relpath(cover_image, posixpath.dirname(cover_page) or '.'))
+            resources[cover_page], media[cover_page] = xml(document), 'application/xhtml+xml'
+
     package = ET.Element('{' + OPF + '}package', {'version': '3.0', 'unique-identifier': 'book-id'})
     md = ET.SubElement(package, '{' + OPF + '}metadata')
     ET.SubElement(md, '{' + DC + '}identifier', {'id': 'book-id'}).text = uid
@@ -376,6 +451,8 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
             attrs['properties'] = 'cover-image'
         ET.SubElement(manifest, '{' + OPF + '}item', attrs)
     spine = ET.SubElement(package, '{' + OPF + '}spine', {'toc': ids['toc.ncx']})
+    if inserted_cover:
+        ET.SubElement(spine, '{' + OPF + '}itemref', {'idref': ids[inserted_cover]})
     for relative in expected:
         ET.SubElement(spine, '{' + OPF + '}itemref', {'idref': ids[relative.split('#',1)[0]]})
     resources['content.opf'] = xml(package)

@@ -20,6 +20,23 @@ struct LibraryTests {
         let match = LibraryQuery.books(model.books, filter: .all, search: "003 作者 3", sort: .title, failed: model.failedIDs)
         precondition(match.count == 1 && match[0].id == "fixture:3")
         precondition(LibraryQuery.books(model.books, filter: .exported, search: "003", sort: .title, failed: model.failedIDs).isEmpty)
+        var dated = Array(model.books.prefix(5))
+        dated[0].cached_at = 40
+        dated[1].exported_at = 20
+        dated[2].cached_at = 70
+        dated[4].exported_at = 90
+        dated[4].exported = true
+        let newest = LibraryQuery.books(dated, filter: .all, search: "", sort: .newestCached, failed: [])
+        precondition(newest.prefix(2).map(\.id) == ["fixture:3", "fixture:1"])
+        let recentlyExported = LibraryQuery.books(dated, filter: .all, search: "", sort: .recentExport, failed: [])
+        precondition(recentlyExported.prefix(2).map(\.id) == ["fixture:5", "fixture:2"])
+        let updates = Data("""
+        [{"tag_name":"v9.0.0","draft":false,"prerelease":false,"assets":[{"name":"WeReadExporter-Windows-x64-Setup.exe"}]},
+         {"tag_name":"v8.0.0","draft":false,"prerelease":true,"assets":[{"name":"WeReadExporter-8.0.0-macOS-arm64.dmg"}]},
+         {"tag_name":"v2.9.9","draft":false,"prerelease":false,"assets":[{"name":"WeReadExporter-2.9.9-macOS-arm64.dmg"}]},
+         {"tag_name":"v2.10.0","draft":false,"prerelease":false,"assets":[{"name":"WeReadExporter-2.10.0-macOS-arm64.dmg"}]}]
+        """.utf8)
+        precondition(try! MacRelease.latest(from: updates) == "2.10.0")
         let candidates = model.books.filter { $0.ready && !$0.exported }
         var launched: [String] = []
         var maximumActive = 0

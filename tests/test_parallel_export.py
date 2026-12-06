@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zipfile
 import worker
 
@@ -99,6 +100,20 @@ class ParallelExportTest(unittest.TestCase):
                 texts.append(archive.read('OEBPS/Text/ch.xhtml'))
         self.assertTrue(any(b'Book 1' in text for text in texts))
         self.assertTrue(any(b'Other account' in text for text in texts))
+
+    def test_catalog_loss_during_revalidation_rolls_back_published_file(self):
+        original = worker.core.export_book
+        def disconnect_catalog(*args, **kwargs):
+            result = original(*args, **kwargs)
+            (self.data / 'Documents/WeReadDB_123.db').unlink()
+            return result
+
+        with patch.object(worker.core, 'export_book', disconnect_catalog):
+            with self.assertRaises(FileNotFoundError):
+                worker.export_one('123:1', self.root / 'output', self.root / 'state.json',
+                                  self.root / 'cache', self.root / 'seed', data=self.data)
+        self.assertEqual(list((self.root / 'output').glob('*.epub')), [])
+        self.assertFalse((self.root / 'state.json').exists())
 
     def test_duplicate_book_is_exported_only_once(self):
         outputs = self.run_exports(['123:1', '123:1'], synchronize=False)

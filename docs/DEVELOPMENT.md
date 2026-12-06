@@ -55,16 +55,21 @@ python -m venv .venv
 
 ## macOS 命令行
 
-要求 macOS、Python 3.10+，以及本机已下载书籍的微信读书。此命令行入口供 Mac 使用；Windows 的命令行入口见 [CLI 指南](CLI.md)。
+macOS 2.10.0 构建内置命令行和运行环境。安装到「应用程序」后可直接调用。
 
 ```bash
-python3 src/worker.py scan
-python3 src/worker.py export --id '账号数字:书籍数字'
-python3 src/worker.py export --id '账号数字:书籍数字' --output "$HOME/Downloads/MyBooks"
-python3 src/worker.py export --id '账号数字:书籍数字' --format markdown
+cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-exporter"
+"$cli" status
+"$cli" scan --query "书名或作者"
+"$cli" export --id '账号数字:书籍数字' --format markdown
+"$cli" export --all --jobs 3 --format txt
 ```
 
-默认输出为 `~/Downloads/微信读书导出`。运行 `python3 src/worker.py --help` 查看选项。状态和补充图片缓存保存在 `~/Library/Application Support/WeReadExporter/`。若系统拒绝读取缓存，需为运行命令的终端授权完全磁盘访问权限并重启终端。
+`status` 只读导出历史。用 `scan` 检查当前下载并获取书籍 ID，重复传 `--id` 可指定多本。导出格式为 `epub`、`markdown` 或 `txt`，默认 EPUB。stdout 输出一个 JSON 对象，批量结果中的 `path` 指向文件。退出码 `0` 表示成功，`1` 表示扫描或导出有错误，`2` 表示参数错误，`3` 表示正有另一端导出，`130` 表示用户中断。
+
+命令行和桌面版共用 `~/Library/Application Support/WeReadExporter/state.json`。指定 `--output` 可选本次导出的目录，指定 `--data` 可选包含 `Library` 和 `Documents` 的微信读书 Data 文件夹。未指定时使用桌面设置或应用默认位置。读取失败时，为运行命令的终端开启完全磁盘访问权限并重启终端。
+
+源码运行需要 macOS 和 Python 3.10+，入口为 `python3 src/mac_cli.py`。原来的 `python3 src/worker.py scan` 和单本导出入口也可继续使用。Windows 命令见 [CLI 指南](CLI.md)。
 
 ## 构建 Mac 应用
 

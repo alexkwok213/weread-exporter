@@ -16,13 +16,13 @@
 | 平台 | 安装包 | 使用要求 |
 | --- | --- | --- |
 | **Windows 10／11 x64** | [安装版（EXE，推荐）][windows-setup] · [免安装版（ZIP）][windows-portable] | 应用宝电脑版内安装的微信读书 |
-| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.1）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
+| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.2）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
 Windows 最新版 [v2.9.1][windows-release] 修复快速横向或纵向拉大窗口时的闪白。新露出的区域会先显示顶栏、侧栏或书库对应的底色，再接上 WebView2 的下一帧。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
 
-Mac 最新版 [v2.10.1][mac-release] 提供三种导出格式和原生书库界面。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
+Mac 最新版 [v2.10.2][mac-release] 在书库主界面提供自动导出开关，首次使用默认关闭。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
 ## 快速开始
 
@@ -108,6 +108,6 @@ cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-export
 [windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
 [windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
 [windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
-[mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.1
-[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.1/WeReadExporter-2.10.1-macOS-arm64.dmg
+[mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.2
+[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.2/WeReadExporter-2.10.2-macOS-arm64.dmg
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

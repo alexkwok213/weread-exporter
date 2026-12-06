@@ -4,7 +4,10 @@
 
 ## [未发布]
 
-- macOS 书库主界面显示「自动导出」开关，首次使用默认关闭。切换 EPUB、Markdown 或 TXT 时刷新各自的导出记录，已下载的书籍留在待导出列表。
+## [2.10.2] - 2026-12-06
+
+- 「自动导出」回到 macOS 书库主界面，首次使用默认关闭。
+- 切换 EPUB、Markdown 或 TXT 时刷新该格式的导出记录，已下载的书籍留在待导出列表。开启自动导出后，新完成下载的书籍会在缓存稳定后自动入队。
 
 ## [2.10.1] - 2026-12-06
 
@@ -102,7 +105,8 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.1...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.2...main
+[2.10.2]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.2
 [2.10.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.1
 [2.9.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1
 [2.9.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.0

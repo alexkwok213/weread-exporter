@@ -81,6 +81,26 @@ python3 scripts/build.py --python-runtime /path/to/standalone/python
 
 产物为 `dist/微信读书导出助手.app`。脚本会编译 Swift、打包 Python 并校验临时签名，保留运行时许可证，且不会覆盖同名旧产物。重建或重新签名后，Mac 可能要求重新授权完全磁盘访问权限。
 
+## 正式签名和公证 Mac 安装包
+
+从 Apple Developer 账户申请 **Developer ID Application**，将证书与申请时生成的私钥安装到本机钥匙串。用下面的命令查看本机可用的签名身份。签名参数可传入完整的证书名称或其 SHA-1 指纹。
+
+```bash
+security find-identity -v -p codesigning
+xcrun notarytool store-credentials weread-notary
+python3 scripts/package_macos.py \
+  --python-runtime /path/to/standalone/python \
+  --developer-id 'Developer ID Application: Your Name (TEAMID)' \
+  --notary-profile weread-notary \
+  --output dist/macos-signed-2.10.2
+```
+
+`notarytool store-credentials` 在终端交互配置公证登录并保存到钥匙串。使用 Apple Account 登录公证服务时，按终端提示输入 Apple Account 的 App 专用密码和团队 ID。构建命令只需要钥匙串配置名称。
+
+脚本沿用本地 App 构建步骤，依次为内置 Python 及扩展、外层 App 和 DMG 正式签名。App 启用 Hardened Runtime。Apple 接受公证且公证票据验证成功后，输出目录中才会出现 DMG 和 `SHA256SUMS.txt`。输出目录应使用新路径，已有产物可继续保留。
+
+后续发布保持相同团队和 Bundle ID。第一次从临时签名切换到 Developer ID 后，在 Mac 上为新身份重新授权一次完全磁盘访问权限。申请证书和提交公证见 Apple 的[证书说明](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)和[公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)。
+
 ## 验证记录
 
 Windows 使用合成数据测试队列、并发、历史、XHTML、图片、脚注和缓存快照。在一次完整书架验收中，244 本 EPUB／TXT 的正文、24,052 章、25,384 个图片资源和 45,302 处配图引用通过检查。真实书籍、数据库和账号资料不进入仓库或安装包。

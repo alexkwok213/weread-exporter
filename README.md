@@ -20,7 +20,7 @@
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
-Windows 最新版 [v2.9.0][windows-release] 使用 WebView2 渲染书库。横向与纵向拖动边框时，书单和工具栏随窗口尺寸更新，并修复快速拉伸时右侧或底部短暂出现黑边的问题。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
+Windows 最新版 [v2.9.1][windows-release] 修复快速横向或纵向拉大窗口时的闪白。新露出的区域会先显示顶栏、侧栏或书库对应的底色，再接上 WebView2 的下一帧。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
 
 Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
@@ -34,6 +34,8 @@ Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Int
 2. 在微信读书的书架点击「选择」，勾选目标书籍。点击「下载到本地」和「开始下载」，等待下载完成。
 3. 双击 EXE 按向导安装，再从开始菜单打开「微信读书导出助手」。使用 ZIP 时先完整解压，再双击 `WeReadWindows.exe`，保留同目录下的 `_internal`。
 
+[观看 Windows 中文操作教程（MP4）][windows-demo]，涵盖刷新书单、选择格式、导出及查看文件。
+
 ### macOS
 
 1. 打开 DMG，把「微信读书导出助手」拖到「应用程序」文件夹，再从那里打开。当前 DMG 尚未经过 Apple 公证。首次打开遇到系统提示时，请核对下载来源并参考 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
@@ -44,7 +46,7 @@ Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Int
 
 ## 导出与查看
 
-- **导出格式**在 Windows v2.9.0 的窗口底部可选 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。macOS v2.5.2 提供 EPUB 导出。
+- **导出格式**在 Windows 版窗口底部可选 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。macOS v2.5.2 提供 EPUB 导出。
 - **Markdown 与 TXT**直接从本机下载的章节生成。Markdown 每本书使用一个目录，保留书名、作者、章节、图注和配图，移动时请保留同目录下的 `images`。TXT 是单个 UTF-8 文件，保留文字与章节顺序。
 - **自动导出**默认开启。完成扫描后，已完整下载且缓存稳定的书籍会自动排队。想自己挑书或先更改目录时，请先关闭「自动导出」。
 - **手动导出**可进入「待导出」，按书名或作者搜索。点击某一行的「导出」，也可以用「导出当前列表」批量处理筛选结果中已就绪且尚未导出的书。
@@ -86,10 +88,11 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 历史版本与未发布改动见[更新日志](CHANGELOG.md)。源码运行、测试和发布流程见[开发说明](docs/DEVELOPMENT.md)。项目代码采用 [MIT License](LICENSE)。
 
 [releases]: https://github.com/alexkwok213/weread-exporter/releases
-[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.0
-[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-Setup.exe
-[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-Portable.zip
-[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-CLI.zip
+[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1
+[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
+[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
+[windows-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-2.9.1-Windows-demo-zh.mp4
 [mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-macOS-arm64.dmg
 [mac-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-demo-zh.mp4
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

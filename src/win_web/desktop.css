@@ -2,6 +2,8 @@
   color-scheme: light;
   --background: #fff;
   --sidebar: #f1f4f9;
+  --titlebar-height: 36px;
+  --sidebar-width: 182px;
   --muted: #687384;
   --ink: #192332;
   --selected: #e2efff;
@@ -12,12 +14,13 @@
   --button-radius: 7px;
   font: 14px/1.45 "Microsoft YaHei UI", "Segoe UI", sans-serif;
   color: var(--ink);
-  background: var(--background);
+  background: linear-gradient(to bottom, var(--sidebar) var(--titlebar-height), transparent var(--titlebar-height)),
+              linear-gradient(to right, var(--sidebar) var(--sidebar-width), var(--background) var(--sidebar-width));
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: grid; grid-template-rows: 36px minmax(0, 1fr); overflow: hidden; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: var(--titlebar-height) minmax(0, 1fr); overflow: hidden; }
 body:focus-visible { outline: none; }
 p, h1, h2 { margin: 0; }
 .muted { color: var(--muted); }
@@ -63,7 +66,7 @@ button:disabled { cursor: default; background: #f8f9fb; border-color: #dce2eb; c
 .caption .close::before { transform: translate(-50%, -50%) rotate(45deg); }
 .caption .close::after { transform: translate(-50%, -50%) rotate(-45deg); }
 
-.workspace { min-height: 0; display: grid; grid-template-columns: 182px minmax(0, 1fr); }
+.workspace { min-height: 0; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
 aside { background: var(--sidebar); padding: 18px 10px; }
 .brand { margin-inline: 9px; font-weight: 700; font-size: 22px; }
 #summary { margin: 3px 9px 20px; font-size: 12px; white-space: nowrap; }

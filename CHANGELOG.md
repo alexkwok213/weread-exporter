@@ -7,6 +7,14 @@
 - macOS 源码新增 Markdown（含配图）与 TXT 导出，桌面端可选择格式，命令行支持 `--format`。
 - macOS 版的 EXP 图标资源已更新，供之后的 Mac 发行版使用。
 
+## [2.9.1] - 2026-12-06
+
+- 修复 Windows 版快速横向、纵向拉大窗口时闪现白条的问题。WebView2 重排期间，窗口露出的部分会按顶栏、侧栏和书库各自的底色填充。
+- 在本机重复快速横拉和竖拉，共取样 698 次，白条和黑条计数均为 0。界面更新间隔的中位数为 13.9 毫秒。
+- 新增 Windows 中文实录教程，演示刷新书单、选择格式、导出和定位文件。[观看 Windows 操作教程（MP4）](https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-2.9.1-Windows-demo-zh.mp4)
+
+[完整版本对比](https://github.com/alexkwok213/weread-exporter/compare/v2.9.0...v2.9.1)
+
 ## [2.9.0] - 2026-12-06
 
 Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单和导出操作。可以直接安装新版，继续使用原来的导出目录、设置和记录。
@@ -84,7 +92,8 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.0...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.1...main
+[2.9.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1
 [2.9.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.0
 [2.8.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.8.0
 [2.7.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.7.0

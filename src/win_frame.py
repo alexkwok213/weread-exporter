@@ -20,7 +20,7 @@ WM_SIZING = 0x0214
 WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE = 0x0231, 0x0232
 HTCLIENT, HTCAPTION, HTMAXBUTTON = 1, 2, 9
 SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE = 0xF020, 0xF030, 0xF120
-DC_BRUSH = 18
+WHITE_BRUSH, DC_BRUSH = 0, 18
 CLR_INVALID = 0xFFFFFFFF
 
 # SetWindowSubclass owns no Python reference to the callback.
@@ -31,6 +31,9 @@ _controls = windll.comctl32
 _user.SetWindowPos.argtypes = (win.HWND, win.HWND, win.INT, win.INT, win.INT, win.INT, win.UINT)
 _user.GetWindowRect.argtypes = (win.HWND, win.LPRECT)
 _user.GetClientRect.argtypes = (win.HWND, win.LPRECT)
+_get_dpi_for_window = getattr(_user, 'GetDpiForWindow', None)
+if _get_dpi_for_window is not None:
+    _get_dpi_for_window.argtypes, _get_dpi_for_window.restype = (win.HWND,), win.UINT
 _user.FillRect.argtypes = (win.HDC, win.LPRECT, win.HBRUSH)
 _user.IsZoomed.argtypes = (win.HWND,)
 _user.IsIconic.argtypes = (win.HWND,)
@@ -51,6 +54,10 @@ _controls.SetWindowSubclass.argtypes = (win.HWND, _Subclass, c_size_t, c_size_t)
 _controls.RemoveWindowSubclass.argtypes = (win.HWND, _Subclass, c_size_t)
 _controls.DefSubclassProc.argtypes = (win.HWND, win.UINT, win.WPARAM, win.LPARAM)
 _controls.DefSubclassProc.restype = c_ssize_t
+
+
+def window_dpi(window):
+    return (_get_dpi_for_window(window) or 96) if _get_dpi_for_window else 96
 
 
 def activate_existing_window(instance):
@@ -198,24 +205,55 @@ class WebViewFrame:
         self.window, self.instance = window, instance
         self.sizing = False
         self.callback = _Subclass(self.window_proc)
-        if not _controls.SetWindowSubclass(window, self.callback, 1, 0):
-            raise WinError()
+        self.attach(window)
         if not _user.SetWindowPos(window, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_KEEP_GEOMETRY):
             _controls.RemoveWindowSubclass(window, self.callback, 1)
             raise WinError()
         _user.SetPropW(window, instance, 1)
 
+    def attach(self, window):
+        if not _controls.SetWindowSubclass(window, self.callback, 1, 0):
+            raise WinError()
+
     def window_proc(self, window, message, wparam, lparam, key, data):
+        if message == WM_ERASEBKGND and wparam:
+            return self.paint_background(window, wparam)
+        if message == WM_NCDESTROY:
+            if window == self.window:
+                _user.RemovePropW(window, self.instance)
+            _controls.RemoveWindowSubclass(window, self.callback, key)
+        if window != self.window:
+            return _controls.DefSubclassProc(window, message, wparam, lparam)
         if message == WM_NCCALCSIZE:
             return client_titlebar(window, message, wparam, lparam)
         if message == WM_ENTERSIZEMOVE:
             self.sizing = True
         elif message == WM_EXITSIZEMOVE:
             self.sizing = False
-        elif message == WM_NCDESTROY:
-            _user.RemovePropW(window, self.instance)
-            _controls.RemoveWindowSubclass(window, self.callback, key)
         return _controls.DefSubclassProc(window, message, wparam, lparam)
+
+    @staticmethod
+    def paint_background(window, dc):
+        rect = win.RECT()
+        if not _user.GetClientRect(window, byref(rect)):
+            return 0
+        # Match the title bar and sidebar in desktop.css when their browser
+        # surfaces have yet to cover a newly exposed part of the window.
+        scale = window_dpi(window) / 96
+        title_bottom = min(rect.bottom, round(36 * scale))
+        sidebar_right = min(rect.right, round(182 * scale))
+        previous = _gdi.SetDCBrushColor(dc, 0xf9f4f1)
+        if previous == CLR_INVALID:
+            return _user.FillRect(dc, byref(rect), _gdi.GetStockObject(WHITE_BRUSH))
+        try:
+            brush = _gdi.GetStockObject(DC_BRUSH)
+            _user.FillRect(dc, byref(win.RECT(0, 0, rect.right, title_bottom)), brush)
+            _user.FillRect(dc, byref(win.RECT(0, title_bottom, sidebar_right, rect.bottom)), brush)
+            _user.FillRect(dc, byref(win.RECT(sidebar_right, title_bottom, rect.right, rect.bottom)),
+                           _gdi.GetStockObject(WHITE_BRUSH))
+        finally:
+            _gdi.SetDCBrushColor(dc, previous)
+        return 1
 
     def command(self, command):
         if command == SC_MAXIMIZE and _user.IsZoomed(self.window):

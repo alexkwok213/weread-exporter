@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-VERSION = '2.9.0'
+VERSION = '2.9.1'
 _REPO = 'alexkwok213/weread-exporter'
 RELEASES_URL = f'https://github.com/{_REPO}/releases'
 _API_URL = f'https://api.github.com/repos/{_REPO}/releases?per_page=100'

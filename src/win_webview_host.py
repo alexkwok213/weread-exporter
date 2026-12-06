@@ -1,5 +1,5 @@
 """Native WinForms host for trusted, bundled WebView2 content."""
-from ctypes import WinDLL, c_uint, c_void_p, windll
+from ctypes import WinDLL, c_void_p, windll
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import webbrowser
 from pythonnet import load
 
 from text_export import FORMATS
-from win_frame import SC_MAXIMIZE, SC_MINIMIZE, WebViewFrame
+from win_frame import SC_MAXIMIZE, SC_MINIMIZE, WebViewFrame, window_dpi
 from win_library import CacheNotFound, find_disk
 from win_model import Model
 from win_updates import RELEASES_URL, VERSION, latest_windows_release, version_number
@@ -72,10 +72,7 @@ class DesktopHost:
         self.form.StartPosition = FormStartPosition.CenterScreen
         hwnd = self.form.Handle.ToInt64()
         self.frame = WebViewFrame(hwnd, instance)
-        dpi_for_window = getattr(windll.user32, 'GetDpiForWindow', None)
-        if dpi_for_window is not None:
-            dpi_for_window.argtypes, dpi_for_window.restype = (c_void_p,), c_uint
-        scale = (dpi_for_window(hwnd) or 96) / 96 if dpi_for_window else 1
+        scale = window_dpi(hwnd) / 96
         area = Screen.FromControl(self.form).WorkingArea
         width = min(round(1060 * scale), area.Width)
         height = min(round(700 * scale), area.Height)
@@ -86,10 +83,12 @@ class DesktopHost:
         properties = CoreWebView2CreationProperties()
         properties.UserDataFolder = str(model.state_path.parent / 'webview2')
         self.view.CreationProperties = properties
-        # During live resize the newly exposed area can precede the browser's
-        # next frame. Let the form's white background show through that area.
+        # Show the native backdrop until WebView2 presents its resized frame.
         self.view.DefaultBackgroundColor = Color.Transparent
         self.view.Dock = DockStyle.Fill
+        self.view.HandleCreated += self.attach_backdrop
+        if self.view.IsHandleCreated:
+            self.attach_backdrop(self.view, None)
         self.view.CoreWebView2InitializationCompleted += self.initialized
         self.form.Controls.Add(self.view)
         self.form.Shown += self.shown
@@ -97,6 +96,9 @@ class DesktopHost:
         self.timer = Timer()
         self.timer.Interval = 100
         self.timer.Tick += self.poll
+
+    def attach_backdrop(self, view, _):
+        self.frame.attach(view.Handle.ToInt64())
 
     def shown(self, *_):
         self.view.EnsureCoreWebView2Async(None)

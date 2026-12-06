@@ -1,17 +1,49 @@
 """Check WebView2's library commands against existing Windows export records."""
+from ctypes import cast
+from ctypes import wintypes as win
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from win_model import Model
 from text_export import write_text_book
+from win_frame import DC_BRUSH, WHITE_BRUSH, WebViewFrame, _gdi, _user
 from win_state import destination_for, save_state
 from win_webview import LibraryView
 from windows_model import fixture
+
+
+class WebViewBackgroundTest(unittest.TestCase):
+    def test_background_colors_cover_the_shell_and_book_area_at_150_percent_scale(self):
+        rectangles = []
+
+        def get_client_rect(_, pointer):
+            rect = cast(pointer, win.LPRECT).contents
+            rect.right, rect.bottom = 900, 600
+            return 1
+
+        def fill(_, pointer, brush):
+            rect = cast(pointer, win.LPRECT).contents
+            rectangles.append((rect.left, rect.top, rect.right, rect.bottom, brush))
+            return 1
+
+        with (patch('win_frame.window_dpi', return_value=144),
+              patch.object(_user, 'GetClientRect', side_effect=get_client_rect),
+              patch.object(_user, 'FillRect', side_effect=fill),
+              patch.object(_gdi, 'GetStockObject', side_effect=lambda brush: brush),
+              patch.object(_gdi, 'SetDCBrushColor', return_value=0) as color):
+            self.assertEqual(WebViewFrame.paint_background(1, 1), 1)
+
+        self.assertEqual(rectangles, [(0, 0, 900, 54, DC_BRUSH),
+                                      (0, 54, 273, 600, DC_BRUSH),
+                                      (273, 54, 900, 600, WHITE_BRUSH)])
+        color.assert_any_call(1, 0xf9f4f1)
+        self.assertEqual(color.call_args.args, (1, 0))
 
 
 class WebViewLibraryTest(unittest.TestCase):

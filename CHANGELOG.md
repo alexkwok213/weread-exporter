@@ -4,12 +4,15 @@
 
 ## [未发布]
 
-- macOS 2.10.1 使用系统侧栏、工具栏和搜索框。批量导出成为主按钮，格式选择、导出位置和进度集中在窗口底部。
+## [2.10.1] - 2026-12-06
 
-- macOS 2.10.0 构建支持 EPUB、Markdown（含配图）和 TXT。单本、批量和自动导出使用当前格式，历史分别保存。
+本版提供 Apple Silicon Mac 安装包，支持 macOS 13 及更新版本。
+
+- 采用系统侧栏、工具栏和搜索框。批量导出成为主按钮，格式选择、导出位置和进度集中在窗口底部。
+- 支持 EPUB、Markdown（含配图）和 TXT。单本、批量和自动导出使用当前格式，历史分别保存。
 - macOS 书库采用原生侧栏，新增本机加入时间和最近导出时间排序。启动先展示已有导出，再在后台扫描；单本导出只复查目标书，微信读书目录变化时会重试。
 - 文件菜单可指定微信读书的 Data 文件夹，帮助菜单可查询已有 Mac 安装包和打开发布页。启用 EXP 图标。
-- EPUB 识别更多封面页面与 SVG 图片引用，缺少有效封面时可补充微信读书目录中的封面。
+- EPUB 识别更多封面页面与 SVG 图片引用，缺少有效封面时可补充微信读书目录中的封面。 部分页面缺少独立背景图时会使用默认背景，并保留正文及可用配图。
 - Mac 应用包含 JSON 命令行，可查询历史、扫描、按书籍 ID 或全书架批量导出，与桌面版共用记录。
 
 ## [2.9.1] - 2026-12-06
@@ -97,7 +100,8 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.1...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.1...main
+[2.10.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.1
 [2.9.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1
 [2.9.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.0
 [2.8.0]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.8.0

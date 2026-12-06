@@ -49,13 +49,13 @@ python -m venv .venv
 
 3. 将版本变更合入主分支，再为对应提交创建并推送新的 `vX.Y.Z` 标签。安装包显示版本取自该标签。
 
-[Windows 工作流](../.github/workflows/windows.yml)在 PR 和主分支上构建并运行检查。通过检查的版本标签进入 Release 发布任务，任务读取**标签提交**中的版本条目，并附上[通用下载说明](windows-release-notes.md)。首次发布缺少手写条目的标签时，由 GitHub 生成合并请求摘要。
+[Windows 工作流](../.github/workflows/windows.yml)在 PR 和主分支上构建并运行检查。版本标签与 Windows 应用版本一致且通过检查时，发布任务读取**标签提交**中的版本条目，并附上[通用下载说明](windows-release-notes.md)。首次发布缺少手写条目的标签时，由 GitHub 生成合并请求摘要。
 
 重跑使用本流程的标签会刷新安装包。标签提交含对应版本条目时，也会按该条目更新 Release 正文。旧标签仍使用各自提交时的发布流程。发布任务独立授予 `contents: write`，构建任务只读仓库。
 
 ## macOS 命令行
 
-macOS 2.10.0 构建内置命令行和运行环境。安装到「应用程序」后可直接调用。
+macOS 2.10.1 安装版内置命令行和运行环境。安装到「应用程序」后可直接调用。
 
 ```bash
 cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-exporter"

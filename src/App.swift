@@ -32,6 +32,7 @@ struct ExportResult: Decodable {
     var epub: String
     var export_path: String? = nil
     var exported_at: Double? = nil
+    var warning: String? = nil
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable {
@@ -318,7 +319,7 @@ final class ExportModel: ObservableObject {
                     self.books[index].epub = result.epub
                     self.books[index].export_path = result.export_path
                     self.books[index].exported_at = result.exported_at
-                    self.books[index].status = "已导出"
+                    self.books[index].status = result.warning.flatMap { $0.isEmpty ? nil : $0 } ?? "已导出"
                 }
             } else if response.kind == "busy" {
                 self.handleError(response)

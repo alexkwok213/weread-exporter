@@ -6,12 +6,12 @@ import zipfile
 import export_core as core
 
 class ListMarkerTest(unittest.TestCase):
-    def export(self, root, style):
+    def export(self, root, style, *, stylesheet='style.css', body_class=''):
         book = root / '123/Books/1'
         (book / 'Text').mkdir(parents=True)
         (book / 'Styles').mkdir()
-        (book / 'Styles/style.css').write_text(style)
-        (book / 'Text/ch.xhtml').write_text('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title><link href="../Styles/style.css"/></head><body><ul class="listStyleImg"><li>Keep this item</li></ul></body></html>')
+        (book / 'Styles' / stylesheet).write_text(style)
+        (book / 'Text/ch.xhtml').write_text('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title><link href="../Styles/' + stylesheet + '"/></head><body class="' + body_class + '"><ul class="listStyleImg"><li>Keep this item</li></ul></body></html>')
         core.BOOKS = {'1': {'title': 'Test', 'author': '', 'publisher': '', 'chapters': [{'title': 'Test', 'level': 1, 'paths': ['Text/ch.xhtml']}]}}
         return core.export_book('1', book.parent, root / 'output', root / 'cache')
 
@@ -33,6 +33,21 @@ class ListMarkerTest(unittest.TestCase):
                 self.assertNotIn(b'missing.jpg', css)
                 self.assertIn(b'.listStyleImg {color:red;}', css)
             self.assertEqual(result['normalized_unused_css_rules'], 1)
+
+    def test_generated_page_background_uses_unadorned_page_when_image_is_missing(self):
+        page_class = 'uid-11111111-2222-4333-8444-555555555555'
+        css = ('/* Background references for individual pages */\r\n'
+               f'.{page_class} {{ background-image: url("../Images/missing.png"); }}\r\n'
+               'body {color: #123456;}')
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.export(Path(tmp), css, stylesheet='background_styles.css', body_class=page_class)
+            with zipfile.ZipFile(result['epub']) as archive:
+                style = archive.read('OEBPS/Styles/background_styles.css')
+                self.assertIn(b'background-image: none', style)
+                self.assertNotIn(b'missing.png', style)
+                self.assertIn(b'color: #123456', style)
+                self.assertIn(b'Keep this item', archive.read('OEBPS/Text/ch.xhtml'))
+            self.assertTrue(result['warning'])
 
     def test_missing_image_in_used_class_is_still_blocked(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'Missing stylesheet resource'):

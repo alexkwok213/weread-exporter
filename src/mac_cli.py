@@ -70,7 +70,7 @@ def view(book, fresh):
             'exported': book['exported'], 'epub': book['epub'], 'path': book['export_path'],
             'cached_at': book.get('cached_at'), 'exported_at': book.get('exported_at'),
             'downloaded_files': book['downloaded'], 'expected_files': book['expected'],
-            'error': book['status'] if status == 'not_ready' else ''}
+            'error': book['status'] if status == 'not_ready' else '', 'warning': book.get('warning', '')}
 
 
 def export_batch(args, books, identities, output, data):
@@ -81,7 +81,7 @@ def export_batch(args, books, identities, output, data):
     for book in books:
         if book['exported']:
             results.append({'id': book['id'], 'title': book['title'], 'status': 'skipped',
-                            'epub': book['epub'], 'path': book['export_path']})
+                            'epub': book['epub'], 'path': book['export_path'], 'warning': book.get('warning', '')})
         elif book['ready']:
             pending.append(book)
         elif identities is not None:
@@ -115,7 +115,7 @@ def export_batch(args, books, identities, output, data):
                 response = future.result()
                 record = response['result']
                 result.update(status='skipped' if response['skipped'] else 'exported', epub=record['epub'],
-                              path=record.get('export_path') or record['epub'])
+                              path=record.get('export_path') or record['epub'], warning=record.get('warning', ''))
             except Exception as exc:
                 result.update(status='failed', error=str(exc) or type(exc).__name__)
         results.append(result)

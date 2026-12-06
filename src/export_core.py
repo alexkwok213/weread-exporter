@@ -311,6 +311,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
     # Make that fallback explicit so missing decoration cannot block the book.
     normalized_missing_list_images = 0
     normalized_unused_css_rules = 0
+    missing_page_backgrounds = 0
     used_classes = {value for doc in docs.values() for node in doc.iter()
                     for value in node.get('class', '').split()}
     has_scripts = any(node.tag.rsplit('}', 1)[-1] == 'script'
@@ -319,14 +320,15 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
         if not stylesheet_name.endswith('.css'):
             continue
 
-        def list_marker_fallback(match):
-            nonlocal normalized_missing_list_images
-            if not match.group('property'):
-                return match[0]
-            parsed = urllib.parse.urlsplit(match.group('link'))
+        def missing_local_resource(link):
+            parsed = urllib.parse.urlsplit(link.strip())
             target = posixpath.normpath(posixpath.join(posixpath.dirname(stylesheet_name),
                                                        urllib.parse.unquote(parsed.path)))
-            if parsed.scheme or parsed.netloc or not parsed.path or target in resources:
+            return bool(parsed.path and not parsed.scheme and not parsed.netloc and target not in resources)
+
+        def list_marker_fallback(match):
+            nonlocal normalized_missing_list_images
+            if not match.group('property') or not missing_local_resource(match.group('link')):
                 return match[0]
             normalized_missing_list_images += 1
             return match.group('property') + 'none'
@@ -337,24 +339,44 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
         # Mask comments and quoted strings while preserving source offsets.
         masked = re.sub(r"""/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
                         lambda match: ' ' * len(match[0]), css)
-        removals = []
+        # The client emits a separate background-only stylesheet for page bodies.
+        # A missing background can be omitted when every matched body still has text.
+        page_classes = set()
+        if posixpath.basename(stylesheet_name) == 'background_styles.css' and (
+                '/* Background references for individual pages */' in css):
+            other_classes = set()
+            for doc in docs.values():
+                for node in doc.iter():
+                    classes = node.get('class', '').split()
+                    if node.tag == '{' + XHTML + '}body' and ''.join(node.itertext()).strip():
+                        page_classes.update(classes)
+                    else:
+                        other_classes.update(classes)
+            page_classes.difference_update(other_classes)
+        edits = []
         if not has_scripts:
             for rule in re.finditer(r'(?P<selector>[^{}]+)\{(?P<declarations>[^{}]*)\}', masked):
                 selector = re.fullmatch(r'\s*\.([A-Za-z_][\w-]*)\s*', rule.group('selector'))
-                if selector is None or selector[1] in used_classes:
+                if selector is None:
                     continue
-                declarations = css[rule.start('declarations'):rule.end('declarations')]
-                links = re.findall(r"""url\(["']?([^\)"']+)""", declarations)
-                for link in links:
-                    parsed = urllib.parse.urlsplit(link.strip())
-                    target = posixpath.normpath(posixpath.join(posixpath.dirname(stylesheet_name),
-                                                               urllib.parse.unquote(parsed.path)))
-                    if parsed.path and not parsed.scheme and not parsed.netloc and target not in resources:
-                        removals.append((rule.start(), rule.end()))
-                        break
-        normalized_unused_css_rules += len(removals)
-        for start, end in reversed(removals):
-            css = css[:start] + css[end:]
+                class_name = selector[1]
+                start, end = rule.span('declarations')
+                declarations = css[start:end]
+                if class_name in page_classes and class_name.startswith('uid-'):
+                    background = re.fullmatch(
+                        r"""(\s*background-image\s*:\s*)url\(\s*["']?([^)"']+?)["']?\s*\)(\s*;?\s*)""",
+                        declarations, re.IGNORECASE)
+                    if background and missing_local_resource(background[2]):
+                        edits.append((start, end, background[1] + 'none' + background[3]))
+                        missing_page_backgrounds += 1
+                        continue
+                if class_name not in used_classes:
+                    links = re.findall(r"""url\(["']?([^\)"']+)""", declarations)
+                    if any(missing_local_resource(link) for link in links):
+                        edits.append((rule.start(), rule.end(), ''))
+                        normalized_unused_css_rules += 1
+        for start, end, replacement in reversed(edits):
+            css = css[:start] + replacement + css[end:]
         resources[stylesheet_name] = css.encode('utf-8')
 
     nav = ET.Element('{' + XHTML + '}html', {'lang': 'zh-CN'})
@@ -523,4 +545,5 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
             'normalized_duplicate_attributes': normalized_attributes,
             'normalized_missing_list_images': normalized_missing_list_images,
             'normalized_unused_css_rules': normalized_unused_css_rules,
+            'warning': '部分页面缺少背景图，已保留正文和可用配图。' if missing_page_backgrounds else '',
             'epub_sha256': hashlib.sha256(filename.read_bytes()).hexdigest()}

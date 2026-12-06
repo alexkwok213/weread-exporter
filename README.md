@@ -3,12 +3,12 @@
 
   <h1>微信读书导出助手</h1>
 
-  <p>把电脑上已下载的微信读书书籍导出为 EPUB。Windows 版也支持 Markdown（含配图）和 TXT。</p>
+  <p>把电脑上已下载的微信读书书籍导出为 EPUB、Markdown（含配图）或 TXT。</p>
 
   <a href="#下载">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
-  <a href="docs/CLI.md">CLI 指南</a>
+  <a href="#命令行">CLI 指南</a>
 </div>
 
 ## 下载
@@ -16,13 +16,13 @@
 | 平台 | 安装包 | 使用要求 |
 | --- | --- | --- |
 | **Windows 10／11 x64** | [安装版（EXE，推荐）][windows-setup] · [免安装版（ZIP）][windows-portable] | 应用宝电脑版内安装的微信读书 |
-| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.5.2）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
+| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.1）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
 Windows 最新版 [v2.9.1][windows-release] 修复快速横向或纵向拉大窗口时的闪白。新露出的区域会先显示顶栏、侧栏或书库对应的底色，再接上 WebView2 的下一帧。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
 
-Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
+Mac 最新版 [v2.10.1][mac-release] 提供三种导出格式和原生书库界面。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
 ## 快速开始
 
@@ -44,21 +44,23 @@ https://github.com/user-attachments/assets/71bf42ed-2285-4180-b315-e679eeaef6c0
 2. 在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中添加助手，退出并重新打开。
 3. 打开 Mac 版微信读书，在阅读界面右上角「···」中下载目标书籍，确认显示「下载完成」。
 
-**macOS 中文操作演示（约 45 秒）**
+**macOS 中文下载与导出演示（2.5.2，约 45 秒）**
 
 https://github.com/user-attachments/assets/086f5e96-04a0-4063-ba92-38f88f89d987
 
 ## 导出与查看
 
-- **导出格式**在 Windows 版窗口底部可选 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。macOS v2.5.2 提供 EPUB 导出。
+- **导出格式**可在窗口底部选择 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。
 - **Markdown 与 TXT**直接从本机下载的章节生成。Markdown 每本书使用一个目录，保留书名、作者、章节、图注和配图，移动时请保留同目录下的 `images`。TXT 是单个 UTF-8 文件，保留文字与章节顺序。
 - **自动导出**默认开启。完成扫描后，已完整下载且缓存稳定的书籍会自动排队。想自己挑书或先更改目录时，请先关闭「自动导出」。
-- **手动导出**可进入「待导出」，按书名或作者搜索。点击某一行的「导出」，也可以用「导出当前列表」批量处理筛选结果中已就绪且尚未导出的书。
+- **手动导出**可进入「待导出」，按书名或作者搜索。用书籍行的导出按钮处理单本，或用批量导出按钮处理筛选结果中已就绪且尚未导出的书。
 - **进度和并发**在窗口中可查看。默认同时导出 3 本，可调整为 1–8 本。「停止排队」让正在导出的书继续完成，同时清空待处理队列。
-- **保存位置**默认是用户「下载」目录下的「微信读书导出」。底部的「更改」可选择之后的导出位置，已有文件留在原目录。
-- **查看文件**可在「已导出」列表逐本定位，也可点击底部「打开文件夹」。用 [Thorium Reader](https://www.edrlab.org/software/thorium-reader/) 等 EPUB 阅读器导入文件。重新导出后，在阅读器中重新导入新文件即可查看更新。
+- **保存位置**默认是用户「下载」目录下的「微信读书导出」。Windows 使用底部的「更改」，Mac 使用底部文件夹菜单中的「更改导出位置」。已有文件留在原目录。
+- **查看文件**可在「已导出」列表逐本定位，也可从底部打开导出文件夹。用 [Thorium Reader](https://www.edrlab.org/software/thorium-reader/) 等 EPUB 阅读器导入文件。重新导出后，在阅读器中重新导入新文件即可查看更新。
 
-## Windows CLI
+## 命令行
+
+### Windows
 
 安装版也包含命令行工具。仅用于 AI 或脚本时，可下载[独立 CLI ZIP][windows-cli]并完整解压。以下是默认安装地址的 PowerShell 示例。
 
@@ -69,6 +71,16 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 ```
 
 `status` 读取历史，`scan` 校验本机下载并列出书籍 ID。用 `export --id` 指定书籍，或用 `export --all` 批量导出。导出前请退出桌面助手，读取类命令可并用。安装方式、命令示例、JSON 字段和退出码见 [CLI 指南](docs/CLI.md)。
+
+### macOS
+
+Mac 安装版内置命令行工具。安装到「应用程序」后，可用下列方式查询和扫描书库。批量导出、格式选项和退出码见 [macOS 命令行指南](docs/DEVELOPMENT.md#macos-命令行)。
+
+```bash
+cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-exporter"
+"$cli" status
+"$cli" scan
+```
 
 ## 常见问题
 
@@ -96,5 +108,6 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 [windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
 [windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
 [windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
-[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-macOS-arm64.dmg
+[mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.1
+[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.1/WeReadExporter-2.10.1-macOS-arm64.dmg
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

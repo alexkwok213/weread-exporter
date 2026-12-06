@@ -75,6 +75,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          expected_tag="v$(PYTHONPATH=src python3 -c 'from win_updates import VERSION; print(VERSION)')"
+          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
+            echo "Windows release version is $expected_tag."
+            exit 0
+          fi
           notes="$RUNNER_TEMP/windows-release-notes.md"
           note_source=$(python3 scripts/render_windows_release_notes.py "$RELEASE_TAG" "$notes")
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

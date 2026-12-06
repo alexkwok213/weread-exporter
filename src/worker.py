@@ -209,7 +209,8 @@ def annotate(items, output, state, output_format='epub'):
         item['epub'] = path if output_format == 'epub' else ''
         item['export_path'] = path
         if path:
-            item['status'] = '已导出'
+            item['warning'] = saved.get('warning', '')
+            item['status'] = item['warning'] or '已导出'
             item['exported_at'] = saved.get('exported_at')
     return items
 
@@ -225,9 +226,10 @@ def history_books(output, state, output_format='epub', identities=None, *, scann
         path = existing_export(saved)
         if not path:
             continue
+        warning = saved.get('warning', '')
         yield {'id':identity,'book_id':saved.get('book_id',identity.split(':')[-1]),
             'title':saved['title'],'author':saved.get('author',''),'ready':False,
-            'status':'原缓存已移除，导出文件已保留' if scanned else '已导出',
+            'status':warning or ('原缓存已移除，导出文件已保留' if scanned else '已导出'), 'warning':warning,
             'downloaded':0,'expected':saved.get('cached_xhtml_files',0),'fingerprint':saved.get('fingerprint',''),
             'exported':True,'epub':path if output_format == 'epub' else '',
             'export_path':path, 'source_cached':False if scanned else None,

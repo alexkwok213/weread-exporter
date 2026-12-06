@@ -1,8 +1,9 @@
 """Read and decrypt the local Androws book cache without mounting the disk."""
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import io
+from itertools import chain
 import json
 from pathlib import Path
 import posixpath
@@ -23,6 +24,8 @@ from ext4 import Volume
 from ext4.enum import EXT4_FT
 from lxml import etree
 
+from text_export import FORMATS, write_text_book
+from win_cache import cache_candidates, default_installations, registered_installations
 from win_crypto import decode_package
 from win_state import save_state
 from xhtml_compat import parse_xhtml
@@ -33,17 +36,64 @@ COVER_PAGES = ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml',
 _catalogue_cache = {}
 
 
-def find_disk():
-    for letter in 'CDEFGHIJKLMNOPQRSTUVWXYZ':
-        path = Path(letter + ':/Program Files/Tencent/Androws/Image/data.vhd')
-        if path.is_file():
-            return path
-    raise FileNotFoundError('未找到应用宝 Androws 的 data.vhd')
+class CatalogueUpdating(sqlite3.DatabaseError):
+    """The live catalogue could not provide a coherent snapshot yet."""
+
+
+class CacheNotFound(FileNotFoundError):
+    """No usable WeRead cache was found in the requested locations."""
+
+
+def find_disk(preferred=None):
+    if preferred is None:
+        installed, roots = registered_installations()
+        candidates = cache_candidates(chain(roots, default_installations()))
+    else:
+        installed, candidates = False, (Path(preferred),)
+
+    permission_error = invalid_disk = empty_cache = None
+    for path in dict.fromkeys(candidates):
+        try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                continue
+        except PermissionError as exc:
+            permission_error = exc
+            continue
+        except (OSError, ValueError):
+            continue
+        try:
+            with library(path) as volume:
+                accounts = entries(volume, DATABASES)
+                if preferred is not None or any(
+                        uid.isdigit() and {'books', 'WRReader'}.issubset(entries(volume, f'{DATABASES}/{uid}'))
+                        for uid in accounts):
+                    return path
+                if empty_cache is None:
+                    empty_cache = path
+        except PermissionError as exc:
+            permission_error = exc
+        except Exception as exc:
+            # Disk and filesystem parsers can reject a stale or unrelated image.
+            invalid_disk = exc
+
+    if permission_error is not None:
+        raise permission_error
+    if empty_cache is not None:
+        return empty_cache
+    if preferred is not None:
+        message = ('所选文件里没有可读取的微信读书缓存，请选择应用宝的 data.vhd。' if invalid_disk else
+                   '找不到指定的缓存文件，请重新选择 data.vhd。')
+    elif installed:
+        message = '已检测到微信读书的安装记录。请在应用宝中打开微信读书并下载书籍，或选择已有缓存文件。'
+    else:
+        message = '未找到微信读书缓存。请在应用宝中安装微信读书并下载书籍，或选择已有缓存文件。'
+    raise CacheNotFound(message) from invalid_disk
 
 
 @contextmanager
-def library():
-    with find_disk().open('rb') as disk, io.BufferedReader(VHD(disk)) as stream:
+def library(disk_path=None):
+    path = Path(disk_path) if disk_path is not None else find_disk()
+    with path.open('rb') as disk, io.BufferedReader(VHD(disk)) as stream:
         yield Volume(stream, offset=0)
 
 
@@ -73,6 +123,9 @@ class Book:
     format: str = 'epub'
     cover: str = ''
     warnings: list = field(default_factory=list)
+    export_path: str = ''
+    cached_at: int = 0
+    exported_at: float = 0
 
     @property
     def id(self):
@@ -82,6 +135,27 @@ class Book:
     @property
     def ready(self):
         return not self.issue
+
+    @property
+    def output_file(self):
+        return self.export_path or self.epub
+
+    def set_export(self, path, *, exported_at=0):
+        path = str(path)
+        self.exported = bool(path)
+        self.epub, self.export_path = (path, '') if path.lower().endswith('.epub') else ('', path)
+        self.exported_at = 0
+        if path:
+            try:
+                self.exported_at = exported_at or Path(path).stat().st_mtime
+            except OSError:
+                pass
+
+    def export_record(self):
+        record = asdict(self)
+        if not self.export_path:
+            record.pop('export_path')
+        return record
 
 
 def local_path(folder, ref):
@@ -145,19 +219,25 @@ def content_fingerprint(source, book):
 
 def catalogue(volume, account, db, book_ids=None):
     folder = account + '/books'
-    for bid in entries(volume, folder):
+    for entry, _ in volume.inode_at(folder).opendir():
+        bid = entry.name_str
         if not re.fullmatch(r'[\w-]+', bid) or (book_ids is not None and bid not in book_ids):
             continue
         row = db.execute('SELECT title,author,COALESCE(chapterSize,lastChapterIdx),format,offlineStatus,cover FROM Book WHERE bookId=?', (bid,)).fetchone()
         if not row:
             continue
         try:
-            yield inspect_book(volume, folder, bid, row, db)
+            book = inspect_book(volume, folder, bid, row, db)
         except (ValueError, TypeError, OSError, RuntimeError, BadZipFile) as exc:
             issue = '缓存读取失败 ' + str(exc)
             fingerprint = hashlib.sha256((bid + issue).encode()).hexdigest()
-            yield Book(folder + '/' + bid + '/0/', row[0] or bid, row[1] or '',
-                       [], issue, fingerprint, format=row[3] or '', cover=row[5] or '')
+            book = Book(folder + '/' + bid + '/0/', row[0] or bid, row[1] or '',
+                        [], issue, fingerprint, format=row[3] or '', cover=row[5] or '')
+        try:
+            book.cached_at = volume.inodes[entry.inode].i_crtime
+        except (OSError, RuntimeError, ValueError):
+            pass  # A missing creation time only affects the sort position.
+        yield book
 
 
 def inspect_book(volume, folder, bid, row, db):
@@ -216,24 +296,24 @@ def inspect_book(volume, folder, bid, row, db):
 
 
 @contextmanager
-def catalogue_snapshot(account):
+def catalogue_snapshot(account, disk_path=None):
     last_error = None
     for attempt in range(4):
         with tempfile.TemporaryDirectory(prefix='weread-catalog-') as tmp:
             try:
-                with library() as volume:
+                with library(disk_path) as volume:
                     available = entries(volume, account)
                     main = read(volume, account + '/WRReader')
                     (Path(tmp) / 'WRReader').write_bytes(main)
                     if 'WRReader-wal' in available:
                         (Path(tmp) / 'WRReader-wal').write_bytes(read(volume, account + '/WRReader-wal'))
+            except PermissionError:
+                raise
             except OSError as exc:
                 last_error = exc
             else:
-                # A live ext4 inode can expose a stale WAL length during a
-                # checkpoint. Prefer WAL recovery, then a separately validated
-                # committed database. Neither path writes to the source.
-                for checkpoint_only in (False, True):
+                # Retry WAL recovery before using a checkpoint that can omit recent downloads.
+                for checkpoint_only in ((False, True) if attempt == 3 else (False,)):
                     db = None
                     try:
                         if checkpoint_only:
@@ -244,7 +324,7 @@ def catalogue_snapshot(account):
                             db = sqlite3.connect(Path(tmp) / 'WRReader')
                         # The client's FTS tables use its private "tag"
                         # tokenizer. Check the catalogue tables we actually use.
-                        for table in ('Book', 'Chapter', 'ShelfItem'):
+                        for table in ('Book', 'Chapter'):
                             if db.execute('PRAGMA quick_check(' + table + ')').fetchone()[0] != 'ok':
                                 raise sqlite3.DatabaseError('目录快照校验失败')
                     except (OSError, sqlite3.DatabaseError) as exc:
@@ -259,10 +339,10 @@ def catalogue_snapshot(account):
                     return
         if attempt < 3:
             time.sleep(0.25 * (attempt + 1))
-    raise sqlite3.DatabaseError('微信读书目录正在更新，请稍后刷新') from last_error
+    raise CatalogueUpdating('微信读书目录正在更新，请稍后刷新') from last_error
 
 
-def scan(book_ids=None, *, cache_file=None):
+def scan(book_ids=None, *, cache_file=None, cache_path=None):
     if cache_file is not None and not _catalogue_cache:
         try:
             saved = json.loads(cache_file.read_text('utf-8'))
@@ -273,7 +353,8 @@ def scan(book_ids=None, *, cache_file=None):
             pass
     before = _catalogue_cache.copy() if cache_file is not None else None
     books = []
-    with library() as volume:
+    disk_path = find_disk(cache_path)
+    with library(disk_path) as volume:
         for uid in entries(volume, DATABASES):
             if not uid.isdigit():
                 continue
@@ -285,7 +366,7 @@ def scan(book_ids=None, *, cache_file=None):
             if 'books' not in entries(volume, account):
                 continue
             # SQLite can replay the WAL on a validated temporary copy only.
-            with catalogue_snapshot(account) as db:
+            with catalogue_snapshot(account, disk_path) as db:
                 books.extend(catalogue(volume, account, db, selected))
     if cache_file is not None and before != _catalogue_cache:
         try:
@@ -365,7 +446,37 @@ def add_cover(result, book, pages):
             result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
 
 
-def make_epub(book, source):
+def read_documents(book, source):
+    documents = {}
+    for title, files in book.chapters:
+        for path in files:
+            if path in documents:
+                continue
+            blob = source.get(path)
+            if book.format == 'txt':
+                text = blob.decode('utf-8-sig')
+                if not text.strip():
+                    raise ValueError('章节正文为空 ' + title)
+                dom = etree.Element('{http://www.w3.org/1999/xhtml}html', nsmap={None: 'http://www.w3.org/1999/xhtml'})
+                head = etree.SubElement(dom, 'head')
+                etree.SubElement(head, 'title').text = title
+                body = etree.SubElement(dom, 'body')
+                etree.SubElement(body, 'h1').text = title
+                etree.SubElement(body, 'pre', style='white-space: pre-wrap; font-family: inherit').text = text.replace('\r\n', '\n').replace('\r', '\n')
+            else:
+                try:
+                    dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
+                    if any(isinstance(node, etree._Entity) for node in dom.iter()):
+                        normalized, _ = parse_xhtml(blob)
+                        dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
+                except etree.XMLSyntaxError:
+                    normalized, _ = parse_xhtml(blob)
+                    dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
+            documents[path] = dom
+    return documents
+
+
+def make_epub(book, source, *, include_layout=True):
     if book.issue:
         raise ValueError(book.issue)
     result = epub.EpubBook()
@@ -489,32 +600,7 @@ def make_epub(book, source):
         return re.sub(r'((?<![\w-])background-image\s*:\s*)url\(\s*([\x22\x27]?)(.*?)\2\s*\)',
                       fallback, css, flags=re.IGNORECASE)
 
-    documents = {}
-    for title, files in book.chapters:
-        for path in files:
-            if path in documents:
-                continue
-            blob = source.get(path)
-            if book.format == 'txt':
-                text = blob.decode('utf-8-sig')
-                if not text.strip():
-                    raise ValueError('章节正文为空 ' + title)
-                dom = etree.Element('{http://www.w3.org/1999/xhtml}html', nsmap={None: 'http://www.w3.org/1999/xhtml'})
-                head = etree.SubElement(dom, 'head')
-                etree.SubElement(head, 'title').text = title
-                body = etree.SubElement(dom, 'body')
-                etree.SubElement(body, 'h1').text = title
-                etree.SubElement(body, 'pre', style='white-space: pre-wrap; font-family: inherit').text = text.replace('\r\n', '\n').replace('\r', '\n')
-            else:
-                try:
-                    dom = etree.fromstring(blob, etree.XMLParser(resolve_entities=False, no_network=True))
-                    if any(isinstance(node, etree._Entity) for node in dom.iter()):
-                        normalized, _ = parse_xhtml(blob)
-                        dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
-                except etree.XMLSyntaxError:
-                    normalized, _ = parse_xhtml(blob)
-                    dom = etree.fromstring(ET.tostring(normalized, encoding='utf-8'))
-            documents[path] = dom
+    documents = read_documents(book, source)
     used_classes = {value for dom in documents.values() for node in dom.iter()
                     if isinstance(node.tag, str)
                     for value in node.get('class', '').split()}
@@ -551,14 +637,16 @@ def make_epub(book, source):
                         if target not in choices and len(choices) == 1:
                             target = posixpath.relpath(next(iter(choices)), folder or '.')
                             node.set('href', url._replace(path=target).geturl())
-                if 'style' in node.attrib:
+                if include_layout and 'style' in node.attrib:
                     style = node.get('style')
                     if tag == 'body' and posixpath.basename(path).lower() in ('copyright.xhtml', 'copyright.html'):
                         style = copyright_background(style, folder)
                     node.set('style', stylesheet(style, folder))
-                if tag == 'style' and node.text:
+                if include_layout and tag == 'style' and node.text:
                     node.text = stylesheet(node.text, folder)
                 if tag not in ('img', 'image', 'link'):
+                    continue
+                if tag == 'link' and not include_layout:
                     continue
                 if node is cover_node:
                     continue  # add_cover replaces this image with the catalogue cover.
@@ -582,18 +670,35 @@ def make_epub(book, source):
     return result
 
 
-def export(book, output):
+def export(book, output, output_format='epub', *, cache_path=None):
+    if output_format not in FORMATS:
+        raise ValueError('不支持的导出格式')
     if book.issue:
         raise ValueError(book.issue)
-    with library() as volume:
+    disk_path = find_disk(cache_path)
+    with library(disk_path) as volume:
         source = BookFiles(volume, book.root)
         before = content_fingerprint(source, book)
         if book.fingerprint and before != book.fingerprint:
             raise ValueError('下载内容发生变化，请刷新后重试')
-        result = make_epub(book, source)
-    with library() as volume:
+        if output_format == 'txt':
+            documents = read_documents(book, source)
+        else:
+            result = make_epub(book, source, include_layout=output_format == 'epub')
+    with library(disk_path) as volume:
         if content_fingerprint(BookFiles(volume, book.root), book) != before:
             raise ValueError('下载内容发生变化，已取消本次导出，稍后将重试')
+    if output_format == 'txt':
+        titles = {paths[0]: title for title, paths in book.chapters}
+        chapters = ((path, titles.get(path, ''), doc) for path, doc in documents.items())
+        return write_text_book(output, book.title, book.author, chapters, {}, output_format)
+    if output_format == 'markdown':
+        titles = {link.href: link.title for link in result.toc}
+        chapters = ((page.file_name, titles.get(page.file_name, ''), ET.fromstring(page.get_content()))
+                    for page in result.spine)
+        images = {item.file_name: (item.get_content(), item.media_type) for item in result.get_items()
+                  if item.media_type.startswith('image/')}
+        return write_text_book(output, book.title, book.author, chapters, images, output_format)
     output.mkdir(parents=True, exist_ok=True)
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', book.title)[:120].strip(' .') or '微信读书'
     with tempfile.TemporaryDirectory(dir=output) as tmp:
@@ -613,6 +718,11 @@ def export(book, output):
                     pass  # Another concurrent export used the same title.
             target = output / f'{title} ({i}).epub'
             i += 1
+
+
+def export_with_time(exporter, book, output, clock=time.time):
+    path = exporter(book, output)
+    return path, clock()
 
 
 def export_all(books, output):

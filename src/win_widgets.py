@@ -12,6 +12,8 @@ FONT = 'Microsoft YaHei UI'
 BUTTON_INK = '#000000'
 BUTTON_FONT = (FONT, 9)
 DISABLED_FILL, DISABLED_LINE = '#f8f9fb', '#dce2eb'
+ROW_BUTTON_WIDTH = 8
+ROW_BUTTON_STYLES = {BG: 'Row.TButton', ROW_ALT: 'Alternate.TButton', SELECTED: 'Selected.TButton'}
 
 
 def configure_theme(root, px):
@@ -32,18 +34,19 @@ def configure_theme(root, px):
 
     assets = []
     radius = px(7)
-    size = (px(96), px(32))
+    # Most controls fit within one copy of the image's centre in each direction.
+    size = (px(208), px(40))
 
-    def rounded(fill, outline=None, backdrop=None):
-        tile = tk.PhotoImage(master=root, width=size[0], height=size[1])
-        if backdrop is not None:
-            tile.put(backdrop, to=(0, 0, *size))
+    def rounded(fill, outline=None, backdrop=BG, dimensions=size):
+        width, height = dimensions
+        tile = tk.PhotoImage(master=root, width=width, height=height)
+        tile.put(backdrop, to=(0, 0, width, height))
         layers = [(0, fill)] if outline is None else [(0, outline), (px(1), fill)]
         for border, colour in layers:
-            for y in range(border, size[1]-border):
-                corner = max(0, radius-min(y, size[1]-1-y)-1)
+            for y in range(border, height-border):
+                corner = max(0, radius-min(y, height-1-y)-1)
                 inset = radius-int(math.sqrt((radius-border)**2-corner**2)) if corner else border
-                tile.put(colour, to=(inset, y, size[0]-inset, y+1))
+                tile.put(colour, to=(inset, y, width-inset, y+1))
         assets.append(tile)
         return tile
 
@@ -58,6 +61,11 @@ def configure_theme(root, px):
                          ('focus', selected_focus), ('active', rounded('#cfe4ff')),
                          border=radius+1, padding=0, width=px(18), height=px(18))
     style.element_create('App.search', 'image', normal, ('focus', focus),
+                         border=radius+1, padding=0, width=px(18), height=px(18))
+    style.element_create('App.nav_button', 'image', rounded(SIDE, backdrop=SIDE),
+                         ('disabled', rounded(DISABLED_FILL, DISABLED_LINE, SIDE)),
+                         ('selected focus', rounded(SELECTED, BLUE, SIDE)), ('focus', rounded(SIDE, BLUE, SIDE)),
+                         ('selected', rounded(SELECTED, backdrop=SIDE)), ('active', rounded(HOVER, backdrop=SIDE)),
                          border=radius+1, padding=0, width=px(18), height=px(18))
     style.element_create('App.menu_button', 'image', rounded(SIDE, backdrop=SIDE),
                          ('selected focus', rounded(SELECTED, BLUE, backdrop=SIDE)),
@@ -78,7 +86,7 @@ def configure_theme(root, px):
     for name, element, anchor, padding in (
             ('TButton', 'App.button', 'center', (10, 6)),
             ('Primary.TButton', 'App.primary', 'center', (10, 6)),
-            ('Nav.TRadiobutton', 'App.button', 'w', (14, 9)),
+            ('Nav.TRadiobutton', 'App.nav_button', 'w', (14, 9)),
             ('Choice.TButton', 'App.button', 'center', (10, 6)),
             ('Menubar.TButton', 'App.menu_button', 'center', (11, 2))):
         label = [('Button.label', {'sticky': 'nswe'})]
@@ -94,142 +102,162 @@ def configure_theme(root, px):
     style.layout('Search.TFrame', [('App.search', {'sticky': 'nswe'})])
     style.configure('Nav.TRadiobutton', background=SIDE)
     style.configure('Menubar.TButton', background=SIDE)
-    for name, background in (('Alternate.TButton', ROW_ALT), ('Selected.TButton', SELECTED),
-                             ('Alert.TButton', ERROR_BG)):
+    button_layout = style.layout('TButton')[0][1]
+    style.configure('Alert.TButton', background=ERROR_BG)
+    style.element_create('Alert.TButton.surface', 'image', rounded(SIDE, backdrop=ERROR_BG),
+                         ('disabled', rounded(DISABLED_FILL, DISABLED_LINE, backdrop=ERROR_BG)),
+                         ('focus', rounded(SIDE, BLUE, ERROR_BG)), ('active', rounded(HOVER, backdrop=ERROR_BG)),
+                         border=radius+1, padding=0,
+                         width=px(18), height=px(18))
+    style.layout('Alert.TButton', [('Alert.TButton.surface', button_layout)])
+
+    # Row actions have a fixed size. Prepaint each background at that size so
+    # repainting the list during a drag doesn't tile the button's image.
+    probe = ttk.Button(root, width=ROW_BUTTON_WIDTH)
+    row_size = probe.winfo_reqwidth(), probe.winfo_reqheight()
+    probe.destroy()
+    for background, name in ROW_BUTTON_STYLES.items():
         style.configure(name, background=background)
-        tile = rounded(DISABLED_FILL, DISABLED_LINE, backdrop=background)
         element = name + '.surface'
-        style.element_create(element, 'image', normal, ('disabled', tile),
-                             ('focus', focus), ('active', hover), border=radius+1, padding=0,
-                             width=px(18), height=px(18))
-        style.layout(name, [(element, style.layout('TButton')[0][1])])
+        style.element_create(
+            element, 'image', rounded(SIDE, backdrop=background, dimensions=row_size),
+            ('disabled', rounded(DISABLED_FILL, DISABLED_LINE, background, row_size)),
+            ('focus', rounded(SIDE, BLUE, background, row_size)),
+            ('active', rounded(HOVER, backdrop=background, dimensions=row_size)),
+            width=px(18), height=px(18))
+        style.layout(name, [(element, button_layout)])
     style.configure('Search.TFrame', background=BG)
     return assets
 
 
-class ChoiceMenu:
-    """One lightweight popup shared by the toolbar's two choice buttons."""
+class FittedText:
+    """Cache text measurements as a label's available width changes."""
 
-    def __init__(self, root, px):
-        self.root, self.px = root, px
-        self.button = None
-        self.pick = None
-        self.panel = tk.Frame(root, bg=BG, padx=px(5), pady=px(5),
-                              highlightthickness=px(1), highlightbackground=LINE, highlightcolor=LINE)
-        self.options = tk.Listbox(self.panel, bg=BG, fg=BUTTON_INK, font=BUTTON_FONT, relief='flat',
-                                  bd=0, highlightthickness=0, activestyle='none', exportselection=False,
-                                  selectbackground=SELECTED, selectforeground=BUTTON_INK, cursor='hand2')
-        self.options.pack(fill='both', expand=True)
-        self.options.bind('<ButtonRelease-1>', self.click)
-        self.options.bind('<Motion>', lambda e: self.highlight(self.options.nearest(e.y)))
-        self.options.bind('<Return>', lambda e: self.accept())
-        self.options.bind('<space>', lambda e: self.accept())
-        self.options.bind('<Escape>', lambda e: self.dismiss(focus=True) or 'break')
-        self.options.bind('<Tab>', lambda e: self.traverse(1))
-        self.options.bind('<Shift-Tab>', lambda e: self.traverse(-1))
-        self.options.bind('<FocusOut>', self.focus_out)
-        root.bind('<Button-1>', self.outside_click, add='+')
-        root.bind('<Configure>', self.on_configure, add='+')
-
-    def open(self, button, labels, current, pick):
-        if self.button == button:
-            self.dismiss(focus=True)
-            return
-        self.dismiss()
-        self.button, self.pick = button, pick
-        self.options.delete(0, 'end')
-        for index, label in enumerate(labels):
-            self.options.insert('end', ('  ✓  ' if index == current else '       ') + label)
-        self.options.configure(height=len(labels))
-        self.highlight(current)
-        self.panel.update_idletasks()
-        width = button.winfo_width()
-        x = button.winfo_rootx() - self.root.winfo_rootx()
-        y = button.winfo_rooty() - self.root.winfo_rooty()
-        below = y + button.winfo_height() + self.px(4)
-        panel_height = self.panel.winfo_reqheight()
-        y = below if below + panel_height <= self.root.winfo_height() else max(0, y-panel_height-self.px(4))
-        self.panel.place(x=x, y=y, width=width)
-        self.panel.lift()
-        self.options.focus_set()
-
-    def highlight(self, index):
-        self.options.selection_clear(0, 'end')
-        self.options.selection_set(index)
-        self.options.activate(index)
-
-    def click(self, event):
-        index = self.options.nearest(event.y)
-        bounds = self.options.bbox(index)
-        if bounds and 0 <= event.x < self.options.winfo_width():
-            _, top, _, height = bounds
-            if top <= event.y < top + height:
-                self.highlight(index)
-                return self.accept()
-        self.dismiss(focus=True)
-        return 'break'
-
-    def accept(self):
-        if self.button is not None:
-            chosen = self.options.curselection()
-            if chosen:
-                pick = self.pick
-                self.dismiss(focus=True)
-                pick(chosen[0])
-        return 'break'
-
-    def dismiss(self, focus=False):
-        button, self.button = self.button, None
-        self.panel.place_forget()
-        self.pick = None
-        if focus and button is not None:
-            button.focus_set()
-
-    def traverse(self, direction):
-        if self.button is not None:
-            target = self.button.tk_focusNext() if direction > 0 else self.button.tk_focusPrev()
-            self.dismiss()
-            target.focus_set()
-        return 'break'
-
-    def outside_click(self, event):
-        if self.button is not None and event.widget not in (self.panel, self.options, self.button):
-            self.dismiss()
-
-    def focus_out(self, event):
-        # A mouse press focuses its trigger before release invokes the toggle.
-        focus = self.root.focus_displayof()
-        if self.button is not None and focus not in (self.options, self.button):
-            self.dismiss()
-
-    def on_configure(self, event):
-        if event.widget == self.root and self.button is not None:
-            self.dismiss()
-
-
-class FittedLabel(tk.Label):
-    """Keep long book names legible and mark where the text is clipped."""
-
-    def __init__(self, parent, text_font, **kw):
-        super().__init__(parent, font=text_font, width=1, anchor='w', padx=0, **kw)
+    def __init__(self, text_font):
         self.text_font, self.full_text = text_font, ''
-        self.bind('<Configure>', lambda e: self.fit())
+        self.full_width = 0
+        self.displayed_text, self.fitted_width = '', None
+        self.prefix_widths = {}
 
     def set_text(self, text):
         if self.full_text != text:
             self.full_text = text
-            self.fit()
+            self.full_width = self.text_font.measure(text)
+            self.fitted_width = None
+            self.prefix_widths.clear()
+            return True
+        return False
 
-    def fit(self):
-        width = self.winfo_width() - 2
+    def fit(self, width):
+        if width == self.fitted_width:
+            return self.displayed_text
+        self.fitted_width = width
         text = self.full_text
-        if width > 0 and self.text_font.measure(text) > width:
+        if 0 < width < self.full_width:
             lo, hi = 0, len(text)
             while lo < hi:
                 mid = (lo + hi + 1) // 2
-                if self.text_font.measure(text[:mid] + '…') <= width:
+                if mid not in self.prefix_widths:
+                    self.prefix_widths[mid] = self.text_font.measure(text[:mid] + '…')
+                if self.prefix_widths[mid] <= width:
                     lo = mid
                 else:
                     hi = mid - 1
             text = text[:lo] + '…'
-        self.configure(text=text)
+        self.displayed_text = text
+        return text
+
+
+class FittedLabel(tk.Label):
+    def __init__(self, parent, text_font, **kw):
+        super().__init__(parent, font=text_font, width=1, anchor='w', padx=0, **kw)
+        self.text = FittedText(text_font)
+        self.bind('<Configure>', lambda event: self.fit(event.width))
+
+    def set_text(self, text):
+        if self.text.set_text(text):
+            self.fit(self.winfo_width())
+
+    def fit(self, width):
+        previous = self.text.displayed_text
+        text = self.text.fit(width-2)
+        if text != previous:
+            self.configure(text=text)
+
+
+class BookRow:
+    """Draw a visible row on the shared canvas and retain its real action button."""
+
+    def __init__(self, canvas, slot, fonts, px, action):
+        self.canvas, self.px = canvas, px
+        self.tag = f'book-row-{slot}'
+        self.book = self.position = None
+        self.title_width = 0
+        items = {'tags': self.tag, 'state': 'hidden'}
+        self.background = canvas.create_rectangle(0, 0, 0, 0, outline='', **items)
+        self.labels = [canvas.create_text(0, 0, anchor='w', fill=color, font=text_font, **items)
+                       for color, text_font in zip((INK, MUTED), fonts)]
+        self.names = [FittedText(text_font) for text_font in fonts]
+        self.primary = canvas.create_text(0, 0, anchor='w', font=fonts[1], **items)
+        self.secondary = canvas.create_text(0, 0, anchor='w', font=(FONT, 8), fill=MUTED, **items)
+        self.button = ttk.Button(canvas, width=ROW_BUTTON_WIDTH, command=lambda: action(self.book))
+        self.action = canvas.create_window(0, 0, window=self.button, **items)
+
+    def layout(self, width, top, height, columns):
+        position = width, top, height, columns
+        previous = self.position
+        if position == previous:
+            return
+        self.position = position
+        left, title_width, status, action = columns
+        old_width, old_top, old_height, old_columns = previous or (0, None, None, (None, None, None, None))
+        old_left, _, old_status, old_action = old_columns
+        vertical_changed = (top, height) != (old_top, old_height)
+        center = top + height//2
+        upper, lower = center-self.px(10), center+self.px(9)
+        if vertical_changed or width != old_width:
+            self.canvas.coords(self.background, 0, top, width, top+height)
+        if vertical_changed or left != old_left:
+            self.canvas.coords(self.labels[0], left, upper)
+            self.canvas.coords(self.labels[1], left, lower)
+        if vertical_changed or status != old_status:
+            self.canvas.coords(self.primary, status, upper)
+            self.canvas.coords(self.secondary, status, lower)
+        if vertical_changed or action != old_action:
+            self.canvas.coords(self.action, action, center)
+        if title_width != self.title_width:
+            self.title_width = title_width
+            self.fit_names()
+
+    def show(self, book, background, status, color, detail, **button):
+        if self.book is None:
+            self.canvas.itemconfigure(self.tag, state='normal')
+        elif self.book.id != book.id:
+            self.release_button()
+        self.book = book
+        self.canvas.itemconfigure(self.background, fill=background)
+        self.names[0].set_text(book.title)
+        self.names[1].set_text(book.author)
+        self.fit_names()
+        self.canvas.itemconfigure(self.primary, text='●  ' + status, fill=color)
+        self.canvas.itemconfigure(self.secondary, text=detail)
+        self.button.configure(style=ROW_BUTTON_STYLES[background], **button)
+
+    def fit_names(self):
+        for item, name in zip(self.labels, self.names):
+            previous = name.displayed_text
+            shown = name.fit(self.title_width)
+            if shown != previous:
+                self.canvas.itemconfigure(item, text=shown)
+
+    def hide(self):
+        if self.book is not None:
+            self.book = None
+            self.release_button()
+            self.canvas.itemconfigure(self.tag, state='hidden')
+
+    def release_button(self):
+        # Input begun on the old book must not carry over to a recycled row.
+        self.button.state(('!pressed',))
+        if self.button.focus_get() == self.button:
+            self.canvas.focus_set()

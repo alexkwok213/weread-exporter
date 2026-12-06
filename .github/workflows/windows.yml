@@ -18,8 +18,11 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements-windows.txt
-      - run: python -m pip install -r requirements-windows.txt pyinstaller==6.22.3
+          cache-dependency-path: |
+            requirements-windows.txt
+            requirements-windows-desktop.txt
+      - run: python -m pip install -r requirements-windows-desktop.txt pyinstaller==6.22.3
+      - run: python scripts/fetch_webview2.py
       - run: python -m unittest discover -s tests -p "windows_*.py" -v
       - run: python -m pip install --no-deps .
       - run: weread-exporter --help

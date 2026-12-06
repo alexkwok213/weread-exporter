@@ -35,6 +35,9 @@ class ExportTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.output = Path(self.tmp.name)
+        disk = patch.object(w, 'find_disk', return_value=self.output / 'fixture.vhd')
+        disk.start()
+        self.addCleanup(disk.stop)
         volume = patch.object(w, 'library', return_value=nullcontext(None))
         volume.start()
         self.addCleanup(volume.stop)
@@ -56,6 +59,50 @@ class ExportTest(unittest.TestCase):
             opf = ET.fromstring(z.read('EPUB/content.opf'))
             item = opf.find(".//{*}item[@href='Text/1.html']")
             self.assertEqual(item.get('media-type'), 'application/xhtml+xml')
+
+    def test_native_markdown_and_txt_keep_chapter_order_and_picture_captions(self):
+        self.book.chapters.append(('附录', ['Text/2.html']))
+        sources = {
+            'Text/1.html': ('<html><head><link href="../Styles/absent.css"/></head>'
+                            '<body><h1>章节</h1><p>正文内容，<a href="2.html#note">见注释</a>。</p>'
+                            '<figure><img src="../Images/chart.png" alt="原图"/><figcaption>原书图注</figcaption></figure>'
+                            '<table><tr><th>年份</th><th>金额</th></tr><tr><td>2026</td><td>300</td></tr></table>'
+                            '</body></html>').encode(),
+            'Text/2.html': '<html><body><p id="note">附录正文</p></body></html>'.encode(),
+            'Images/chart.png': PNG,
+        }
+
+        def read(_, path):
+            return sources[path.removeprefix(self.book.root)]
+
+        old = self.output / '书名.epub'
+        old.write_bytes(b'original')
+        self.book.cover = 'https://example.invalid/cover.png'
+        with patch.object(w, 'read', read), patch.object(w.epub, 'write_epub', side_effect=AssertionError):
+            with patch.object(w, 'cover_image', return_value=(PNG, '.png')), ThreadPoolExecutor(2) as pool:
+                first = pool.submit(w.export, self.book, self.output, 'markdown')
+                second = pool.submit(w.export, self.book, self.output, 'markdown')
+                markdown, repeated = first.result(), second.result()
+            with patch.object(w, 'cover_image', side_effect=AssertionError):
+                plain = w.export(self.book, self.output, 'txt')
+
+        self.assertNotEqual(markdown.parent, repeated.parent)
+        self.assertEqual(old.read_bytes(), b'original')
+        self.assertEqual(list(self.output.glob('*.epub')), [old])
+        markdown_body = markdown.read_text('utf-8')
+        self.assertTrue(markdown_body.startswith('# 书名\n\n作者 作者'))
+        self.assertLess(markdown_body.index('## 章节'), markdown_body.index('## 附录'))
+        self.assertIn('[见注释](#chapter-3-2)', markdown_body)
+        self.assertIn('![原图](images/0002.png)', markdown_body)
+        self.assertIn('原书图注', markdown_body)
+        self.assertIn('| 2026 | 300 |', markdown_body)
+        self.assertEqual((markdown.parent / 'images/0001.png').read_bytes(), PNG)
+        self.assertEqual((markdown.parent / 'images/0002.png').read_bytes(), PNG)
+        plain_body = plain.read_text('utf-8')
+        self.assertIn('2026\t300', plain_body)
+        self.assertIn('原书图注', plain_body)
+        self.assertNotIn('images/', plain_body)
+        self.assertLess(plain_body.index('正文内容'), plain_body.index('附录正文'))
 
     def test_incomplete_book_cannot_publish(self):
         self.book.issue = '章节索引不完整'

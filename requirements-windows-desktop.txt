@@ -1,0 +1,2 @@
+-r requirements-windows.txt
+pythonnet==3.0.5

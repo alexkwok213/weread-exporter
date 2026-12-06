@@ -13,6 +13,8 @@ struct Book: Identifiable, Decodable {
     var exported: Bool
     var epub: String
     var source_cached: Bool? = nil
+    var export_path: String? = nil
+    var exportFile: String { export_path ?? epub }
 }
 struct WorkerResponse: Decodable {
     var ok: Bool
@@ -22,7 +24,17 @@ struct WorkerResponse: Decodable {
     var skipped: Bool?
     var result: ExportResult?
 }
-struct ExportResult: Decodable { var title: String; var epub: String }
+struct ExportResult: Decodable {
+    var title: String
+    var epub: String
+    var export_path: String? = nil
+}
+
+enum ExportFormat: String, CaseIterable, Identifiable {
+    case epub, markdown, txt
+    var id: String { rawValue }
+    var label: String { self == .markdown ? "Markdown（含配图）" : rawValue.uppercased() }
+}
 
 enum LibraryFilter: String, CaseIterable, Identifiable {
     case all = "全部", pending = "待导出", waiting = "未就绪", exported = "已导出", failed = "导出失败"
@@ -75,6 +87,7 @@ final class ExportModel: ObservableObject {
     @Published var permissionNeeded = false
     @Published var auto: Bool { didSet { UserDefaults.standard.set(auto, forKey: "autoExport") } }
     @Published var output: String
+    @Published private(set) var outputFormat: ExportFormat
     @Published var lastChecked = ""
     @Published var failures: [String: BookFailure] = [:]
     @Published var exportingBookIDs: Set<String> = []
@@ -94,7 +107,9 @@ final class ExportModel: ObservableObject {
     @Published var batchRunning = false
     private var queue: [Book] = []
     private var batchFailed = 0
-    private var failureKey: String { "bookFailures|" + output }
+    private var failureKey: String {
+        outputFormat == .epub ? "bookFailures|" + output : "bookFailures|\(outputFormat.rawValue)|" + output
+    }
     var failedIDs: Set<String> { Set(failures.keys) }
     private var previous: [String: String] = [:]
     private var retryAfter: [String: Date] = [:]
@@ -107,6 +122,7 @@ final class ExportModel: ObservableObject {
         maxConcurrentExports = min(8, max(1, savedLimit))
         auto = UserDefaults.standard.object(forKey: "autoExport") as? Bool ?? true
         output = UserDefaults.standard.string(forKey: "outputDirectory") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/微信读书导出").path
+        outputFormat = ExportFormat(rawValue: UserDefaults.standard.string(forKey: "exportFormat") ?? "") ?? .epub
         loadFailures()
         #if DEBUG
         if fixtureMode { auto = false }
@@ -166,13 +182,15 @@ final class ExportModel: ObservableObject {
         }
         #endif
         let destination = output
+        let format = outputFormat.rawValue
         let resources = Bundle.main.resourceURL!
         DispatchQueue.global(qos: .utility).async {
             let response: WorkerResponse
             do {
                 let process = Process()
                 process.executableURL = resources.appendingPathComponent("Python/bin/python3")
-                var args = ["-I", resources.appendingPathComponent("worker.py").path, action, "--output", destination]
+                var args = ["-I", resources.appendingPathComponent("worker.py").path, action,
+                            "--output", destination, "--format", format]
                 if let identity { args += ["--id", identity] }
                 // -I intentionally omits the script directory; add the trusted bundled modules explicitly.
                 args = ["-I", "-B", "-c", "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_path(sys.argv.pop(1),run_name='__main__')", resources.path] + Array(args.dropFirst())
@@ -227,7 +245,7 @@ final class ExportModel: ObservableObject {
         guard book.ready && !book.exported && !exportingBookIDs.contains(book.id) else { return }
         guard batchRunning ? exportingBookIDs.count < maxConcurrentExports : !busy else { return }
         exportingBookIDs.insert(book.id)
-        error = ""; message = "正在导出《\(book.title)》并整理配图…"
+        error = ""; message = "正在导出《\(book.title)》…"
         perform(action: "export", identity: book.id) { [weak self] response in
             guard let self else { return }
             self.exportingBookIDs.remove(book.id)
@@ -236,7 +254,10 @@ final class ExportModel: ObservableObject {
                 self.retryAfter[book.id] = nil
                 self.failures[book.id] = nil
                 if let index = self.books.firstIndex(where: { $0.id == book.id }) {
-                    self.books[index].exported = true; self.books[index].epub = result.epub; self.books[index].status = "已导出"
+                    self.books[index].exported = true
+                    self.books[index].epub = result.epub
+                    self.books[index].export_path = result.export_path
+                    self.books[index].status = "已导出"
                 }
             } else {
                 self.handleError(response)
@@ -286,6 +307,16 @@ final class ExportModel: ObservableObject {
             loadFailures()
             previous.removeAll(); books = []; refresh()
         }
+    }
+    func chooseFormat(_ format: ExportFormat) {
+        guard format != outputFormat && !busy && !batchRunning else { return }
+        outputFormat = format
+        UserDefaults.standard.set(format.rawValue, forKey: "exportFormat")
+        previous.removeAll()
+        retryAfter.removeAll()
+        books = []
+        loadFailures()
+        refresh()
     }
     func showOutput() {
         let url = URL(fileURLWithPath: output)
@@ -400,7 +431,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(status(book)).foregroundStyle(color(book))
                             if book.source_cached == false {
-                                Text("缓存已移除 · EPUB 已保留").font(.caption2).foregroundStyle(.secondary)
+                                Text("缓存已移除 · 导出文件已保留").font(.caption2).foregroundStyle(.secondary)
                             } else {
                                 Text("\(book.downloaded)/\(book.expected) 个正文文件").font(.caption2).foregroundStyle(.secondary)
                             }
@@ -410,7 +441,7 @@ struct ContentView: View {
                     TableColumn("操作") { book in
                         if book.exported {
                             Button("查看文件") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.epub)])
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.exportFile)])
                             }.controlSize(.small)
                         } else {
                             Button(model.failures[book.id] == nil ? "导出" : "重试") { model.export(book) }
@@ -451,6 +482,10 @@ struct ContentView: View {
                 Text("导出位置：\(model.output)").font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(model.output)
                 Spacer()
+                Picker("导出格式", selection: Binding(get: { model.outputFormat }, set: model.chooseFormat)) {
+                    ForEach(ExportFormat.allCases) { Text($0.label).tag($0) }
+                }.fixedSize().disabled(model.busy || model.batchRunning)
+                    .help("用于单本、批量和自动导出。")
                 Button("更改") { model.chooseOutput() }.disabled(model.busy || model.batchRunning).controlSize(.small)
                 Button("打开文件夹") { model.showOutput() }.controlSize(.small)
             }

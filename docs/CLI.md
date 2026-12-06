@@ -16,7 +16,7 @@ CLI 用来扫描和导出电脑上已经下载的微信读书书籍，支持 Win
 ### 已有 uv 和 Git 的开发／AI 环境
 
 ```powershell
-uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.8.0"
+uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.9.0"
 weread-exporter --help
 ```
 
@@ -79,9 +79,11 @@ ZIP 用户把 `$cli` 换成解压后的程序完整路径。uv 用户直接运�
 & $cli export --all --output "D:\Books"
 ```
 
-必须明确指定 `--id` 或 `--all`。并发数量 `--jobs` 为 1–8，默认 3。未就绪的书不会生成残缺 EPUB，单本失败后继续处理其他书。
+Windows v2.9.0 支持 `--format epub`、`--format markdown` 和 `--format txt`，默认导出 EPUB。例如 `& $cli export --id "12345678:100001" --format markdown`。查询相应格式的导出记录时，可在 `status` 或 `scan` 上使用相同选项。JSON 的 `output_format` 表示所选格式，成功或跳过时的 `path` 是输出文件路径。既有 `epub` 字段继续为 EPUB 提供路径。
 
-默认读取桌面版保存的导出目录；首次使用、没有保存过设置时，默认是 `%USERPROFILE%\Downloads\微信读书导出`。独立 `--state` 也采用这一默认值，建议同时指定 `--output`。`--output` 只选择本次操作及其历史记录所属的目录，不会更改桌面版的默认目录。内容指纹一致且 EPUB 仍存在的记录会返回 `skipped`，重复调用不会重复导出这些书。
+必须明确指定 `--id` 或 `--all`。并发数量 `--jobs` 为 1–8，默认 3。CLI 只导出已就绪的书，单本失败后继续处理其他书。
+
+默认读取桌面版保存的导出目录；首次使用、没有保存过设置时，默认是 `%USERPROFILE%\Downloads\微信读书导出`。独立 `--state` 也采用这一默认值，建议同时指定 `--output`。`--output` 只选择本次操作及其历史记录所属的目录，不会更改桌面版的默认目录。内容指纹一致且所选格式的导出文件仍存在时返回 `skipped`。
 
 Ctrl+C 会停止排队，等待已开始的导出完成并保存记录，然后返回退出码 130。
 

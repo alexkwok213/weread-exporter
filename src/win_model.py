@@ -1,24 +1,31 @@
 """Windows library state and export scheduling, following the Mac app behavior."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
-from functools import partial
+from functools import lru_cache, partial
 import json
 from pathlib import Path
 import re
 import time
 import unicodedata
 
-from win_library import Book, scan, export
-from win_state import state_path as default_state_path, save_state
+from text_export import FORMATS, existing_export
+from win_library import Book, CacheNotFound, CatalogueUpdating, export, export_with_time, find_disk, scan
+from win_state import destination_for, state_path as default_state_path, save_state
 
 FILTERS = ('全部', '待导出', '未就绪', '已导出', '导出失败')
-SORTS = ('未导出优先', '书名排序')
+SORTS = ('未导出优先', '书名排序', '本机加入', '最近导出')
 
 
+@lru_cache(maxsize=4096)
 def normalized(text):
     return ''.join(c for c in unicodedata.normalize('NFKD', text).casefold()
                    if not unicodedata.combining(c))
+
+
+@lru_cache(maxsize=4096)
+def title_key(title):
+    return tuple((1, int(part)) if part.isdecimal() else (0, part)
+                 for part in re.split(r'(\d+)', normalized(title)))
 
 
 class Model:
@@ -31,8 +38,13 @@ class Model:
         settings = self.state.setdefault('settings', {})
         default = str(Path.home() / 'Downloads/微信读书导出')
         self.output = Path(settings.get('output', default)).resolve()
+        cache_path = settings.get('cache_path')
+        self.cache_path = Path(cache_path) if isinstance(cache_path, str) and cache_path else None
         self.auto = bool(settings.get('auto', True))
         self.limit = min(8, max(1, int(settings.get('limit', 3))))
+        self.output_format = settings.get('output_format', 'epub')
+        if self.output_format not in FORMATS:
+            self.output_format = 'epub'
         self.scanner = (partial(scan, cache_file=self.state_path.with_name('scan_cache_v1.json'))
                         if scanner is None else scanner)
         self.exporter, self.clock = exporter, clock
@@ -43,19 +55,25 @@ class Model:
         self.batch_running = False
         self.total = self.completed = self.failed = 0
         self.stopped = self.permission_needed = False
+        self.cache_needed = False
         self.closing = False
         self.message, self.error, self.last_checked = '正在读取本机下载…', '', ''
+        self.save_error, self._retry_save_at = '', 0
         self.revision = 0
-        # Valid EPUB history is available before a large cache scan finishes.
+        self.restore_history()
+
+    def restore_history(self):
+        # Exported books remain available while the local cache is being scanned.
+        self.books = []
         for saved in self.destination['exports'].values():
-            if Path(saved.get('epub', '')).is_file():
+            if path := existing_export(saved):
                 book = Book(**saved)
-                book.exported = True
+                book.set_export(path, exported_at=saved.get('exported_at'))
                 self.books.append(book)
 
     @property
     def destination(self):
-        return self.state.setdefault('destinations', {}).setdefault(str(self.output), {'exports': {}, 'failures': {}})
+        return destination_for(self.state, self.output, self.output_format)
 
     @property
     def failures(self):
@@ -66,8 +84,19 @@ class Model:
         return self.scanning is not None or bool(self.active)
 
     def save(self):
-        self.state['settings'] = {'output': str(self.output), 'auto': self.auto, 'limit': self.limit}
-        save_state(self.state_path, self.state)
+        self.state['settings'] = {'output': str(self.output), 'auto': self.auto, 'limit': self.limit,
+                                  'output_format': self.output_format}
+        if self.cache_path is not None:
+            self.state['settings']['cache_path'] = str(self.cache_path)
+        error = ''
+        try:
+            save_state(self.state_path, self.state)
+        except OSError as exc:
+            error = f'无法保存导出记录 · {exc}'
+            self._retry_save_at = self.clock() + 2
+        if error != self.save_error:
+            self.save_error = error
+            self.revision += 1
 
     def category(self, book):
         if book.exported:
@@ -83,26 +112,40 @@ class Model:
         if book.id in self.failures:
             return self.failures[book.id]['message']
         if not book.source_cached:
-            return '原缓存已移除，EPUB 已保留'
+            return '原缓存已移除，导出文件已保留'
         if book.exported and book.warnings:
             return '已导出 · ' + '；'.join(book.warnings)
         return book.issue or ('已导出' if book.exported else '下载完成，可导出')
 
-    def query(self, category='全部', search='', sort='未导出优先'):
+    def query(self, category='全部', search='', sort=SORTS[0]):
         terms = normalized(search).split()
+
+        def matches(book):
+            searchable = normalized(book.title + ' ' + book.author)
+            return all(term in searchable for term in terms)
+
         books = [b for b in self.books if (category == '全部' or self.category(b) == category)
-                 and all(term in normalized(b.title + ' ' + b.author) for term in terms)]
+                 and (not terms or matches(b))]
         priorities = {'待导出': 0, '导出失败': 1, '未就绪': 2, '已导出': 3}
+
         def key(book):
-            title = tuple((1, int(t)) if t.isdigit() else (0, t)
-                          for t in re.split(r'(\d+)', normalized(book.title)))
-            return (priorities[self.category(book)] if sort == SORTS[0] else 0, title, book.id)
+            if sort == '未导出优先':
+                order = priorities[self.category(book)], -book.exported_at
+            elif sort == '本机加入':
+                order = (-book.cached_at,)
+            elif sort == '最近导出':
+                order = not book.exported, -book.exported_at
+            else:
+                order = ()
+            return order, title_key(book.title), book.id
+
         return sorted(books, key=key)
 
     def refresh(self):
         if self.busy or self.batch_running or self.closing:
             return
-        self.scanning = self.pool.submit(self.scanner)
+        options = {'cache_path': self.cache_path} if self.cache_path is not None else {}
+        self.scanning = self.pool.submit(self.scanner, **options)
         self.message = '正在读取本机下载…'
         self.revision += 1
 
@@ -111,15 +154,16 @@ class Model:
         ids = {b.id for b in books}
         for book in books:
             saved = exports.get(book.id, {})
-            book.exported = saved.get('fingerprint') == book.fingerprint and Path(saved.get('epub', '')).is_file()
-            book.epub = saved['epub'] if book.exported else ''
+            path = existing_export(saved) if saved.get('fingerprint') == book.fingerprint else ''
+            book.set_export(path, exported_at=saved.get('exported_at'))
             if book.exported:
                 book.warnings = list(saved.get('warnings', []))
         for identity, saved in exports.items():
-            if identity not in ids and Path(saved.get('epub', '')).is_file():
+            if identity not in ids and (path := existing_export(saved)):
                 book = Book(**saved)
-                book.issue = '原缓存已移除，EPUB 已保留'
-                book.source_cached, book.exported = False, True
+                book.issue = '原缓存已移除，导出文件已保留'
+                book.source_cached = False
+                book.set_export(path, exported_at=saved.get('exported_at'))
                 books.append(book)
         self.books = books
         valid = {b.id for b in books if not b.exported and
@@ -127,6 +171,7 @@ class Model:
         old_failures = self.failures
         self.destination['failures'] = {i: f for i, f in old_failures.items() if i in valid}
         self.permission_needed = False
+        self.cache_needed = False
         self.error = ''
         self.last_checked = time.strftime('%H:%M:%S', time.localtime(self.clock()))
         self.message = f'已识别 {len(books)} 本书（含历史导出）' if books else '尚未发现本机下载的电子书'
@@ -139,7 +184,7 @@ class Model:
             self.start_batch(stable)
 
     def start_batch(self, books):
-        if self.busy or self.batch_running or self.closing:
+        if self.busy or self.batch_running or self.closing or self.cache_needed:
             return
         unique = {b.id: b for b in books if b.ready and not b.exported}
         if not unique:
@@ -153,11 +198,15 @@ class Model:
         self.revision += 1
 
     def _advance(self):
+        options = {'output_format': self.output_format} if self.output_format != 'epub' else {}
+        if self.cache_path is not None:
+            options['cache_path'] = self.cache_path
+        exporter = partial(self.exporter, **options) if options else self.exporter
         while self.queue and not self.stopped and not self.permission_needed and len(self.active) < self.limit:
             book = self.queue.popleft()
-            future = self.pool.submit(self.exporter, book, self.output)
+            future = self.pool.submit(export_with_time, exporter, book, self.output, self.clock)
             self.active[book.id] = (future, book)
-            self.message = f'正在导出《{book.title}》并整理配图…'
+            self.message = f'正在导出《{book.title}》…'
         if self.batch_running and not self.active:
             self.batch_running = False
             if not self.permission_needed:
@@ -187,9 +236,30 @@ class Model:
         if self.busy or self.batch_running:
             return
         self.output = Path(path).resolve()
+        self.reload_destination()
+
+    def set_cache_path(self, path):
+        if self.busy or self.batch_running or self.closing:
+            return
+        selected = find_disk(path) if path is not None else None
+        if self.cache_path == selected:
+            self.refresh()
+            return
+        self.cache_path = selected
+        self.reload_destination()
+
+    def set_format(self, output_format):
+        if output_format not in FORMATS or output_format == self.output_format:
+            return
+        if self.busy or self.batch_running or self.closing:
+            return
+        self.output_format = output_format
+        self.reload_destination()
+
+    def reload_destination(self):
         self.previous.clear()
         self.retry_after.clear()
-        self.books = []
+        self.restore_history()
         self.save()
         self.refresh()
 
@@ -198,6 +268,7 @@ class Model:
             return
         self.error = str(exc)
         self.permission_needed = isinstance(exc, PermissionError)
+        self.cache_needed = isinstance(exc, CacheNotFound)
         self.message = '需要处理后重试'
 
     def tick(self):
@@ -206,18 +277,27 @@ class Model:
             future, self.scanning = self.scanning, None
             try:
                 self._accept_scan(future.result())
+            except CatalogueUpdating:
+                self.error = ''
+                self.permission_needed = False
+                self.cache_needed = False
+                self.message = '微信读书目录正在更新，稍后会自动重试'
+            except CacheNotFound as exc:
+                self.permission_needed = False
+                self._error(exc)
             except Exception as exc:
                 self._error(exc)
             changed = True
+        finished = False
         for identity, (future, book) in list(self.active.items()):
             if not future.done():
                 continue
             del self.active[identity]
             self.completed += 1
             try:
-                path = future.result()
-                book.exported, book.epub = True, str(path)
-                self.destination['exports'][identity] = asdict(book)
+                path, exported_at = future.result()
+                book.set_export(path, exported_at=exported_at)
+                self.destination['exports'][identity] = book.export_record()
                 self.failures.pop(identity, None)
                 self.retry_after.pop(identity, None)
             except Exception as exc:
@@ -227,13 +307,16 @@ class Model:
                 self.retry_after[identity] = self.clock() + 120
                 if self.permission_needed:
                     self.queue.clear()
-            self.save()
-            changed = True
+            finished = True
         if self.batch_running:
             self._advance()
-        if changed:
+        if finished or (self.save_error and self.clock() >= self._retry_save_at):
+            self.save()
+        if changed or finished:
             self.revision += 1
 
     def close(self):
         self.queue.clear()
+        if self.save_error:
+            self.save()
         self.pool.shutdown(wait=False)

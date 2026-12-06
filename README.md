@@ -3,7 +3,7 @@
 
   <h1>微信读书导出助手</h1>
 
-  <p>把电脑上已下载的微信读书书籍导出为 EPUB，保留可用的正文、目录、封面和配图。</p>
+  <p>把电脑上已下载的微信读书书籍导出为 EPUB。Windows 版也支持 Markdown（含配图）和 TXT。</p>
 
   <a href="#下载">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -20,11 +20,13 @@
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
-目前发布的 Windows 版是 [v2.8.0][windows-release]。Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
+Windows 最新版 [v2.9.0][windows-release] 使用 WebView2 渲染书库。横向与纵向拖动边框时，书单和工具栏随窗口尺寸更新，并修复快速拉伸时右侧或底部短暂出现黑边的问题。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
+
+Mac 安装包独立发布。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
 ## 快速开始
 
-**下载书籍 → 打开助手 → 找到 EPUB。** 已下载的本机正文是导出的前提。
+**下载书籍 → 打开助手 → 找到导出文件。** 已下载的本机正文是导出的前提。
 
 ### Windows
 
@@ -42,10 +44,12 @@
 
 ## 导出与查看
 
+- **导出格式**在 Windows v2.9.0 的窗口底部可选 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。macOS v2.5.2 提供 EPUB 导出。
+- **Markdown 与 TXT**直接从本机下载的章节生成。Markdown 每本书使用一个目录，保留书名、作者、章节、图注和配图，移动时请保留同目录下的 `images`。TXT 是单个 UTF-8 文件，保留文字与章节顺序。
 - **自动导出**默认开启。完成扫描后，已完整下载且缓存稳定的书籍会自动排队。想自己挑书或先更改目录时，请先关闭「自动导出」。
 - **手动导出**可进入「待导出」，按书名或作者搜索。点击某一行的「导出」，也可以用「导出当前列表」批量处理筛选结果中已就绪且尚未导出的书。
 - **进度和并发**在窗口中可查看。默认同时导出 3 本，可调整为 1–8 本。「停止排队」让正在导出的书继续完成，同时清空待处理队列。
-- **保存位置**默认是用户「下载」目录下的「微信读书导出」。底部的「更改」可选择之后的导出位置，已有 EPUB 留在原目录。
+- **保存位置**默认是用户「下载」目录下的「微信读书导出」。底部的「更改」可选择之后的导出位置，已有文件留在原目录。
 - **查看文件**可在「已导出」列表逐本定位，也可点击底部「打开文件夹」。用 [Thorium Reader](https://www.edrlab.org/software/thorium-reader/) 等 EPUB 阅读器导入文件。重新导出后，在阅读器中重新导入新文件即可查看更新。
 
 ## Windows CLI
@@ -65,26 +69,27 @@ $cli = "$env:LOCALAPPDATA\Programs\WeReadExporter\weread-exporter.exe"
 | 遇到的情况 | 可以这样处理 |
 | --- | --- |
 | 列表没有书 | Windows 确认使用应用宝电脑版里的微信读书。Mac 确认已授权并重启助手。完成书籍离线下载后点击「刷新书籍」。 |
+| Windows 自定义位置的缓存未找到 | 助手会根据应用宝安装记录和常见目录查找缓存。可通过「文件 → 选择缓存文件…」指定应用宝的 `data.vhd`，或选择「自动查找缓存」恢复自动探测。 |
 | 首次读取较慢 | 大书架初次校验可能需要几分钟。已有的历史导出记录可先查看。 |
 | 显示「未就绪」 | 选中书籍查看详情。回到微信读书完成离线下载，再刷新书单。 |
 | 显示「导出失败」 | 查看该书的错误详情。补充配图可能需要联网，网络恢复后可点击「重试」。 |
 | 书已下架或无法下载 | 助手需要可读的本机离线正文。只加入书架的书无法直接导出。 |
 | 提示使用默认背景或样式 | 部分源缓存缺少样式，或装饰背景引用已失效。助手保留可用正文，并在详情中显示提示。 |
-| 如何升级或卸载 | 先退出助手，再安装新版或卸载。已导出的 EPUB 和用户设置会保留。 |
+| 如何升级或卸载 | 先退出助手，再安装新版或卸载。已导出的文件、导出记录和用户设置会保留。 |
 
 ## 适用范围与反馈
 
-这是非官方工具，只读访问本机已下载的 EPUB／TXT 缓存，输出 EPUB。PDF 缓存暂不支持。补充封面或配图时会访问图片服务，书籍正文和账号缓存留在本机。请仅处理自己有权使用的内容。
+这是非官方工具，只读访问本机已下载的 EPUB／TXT 缓存。PDF 缓存暂不支持。补充封面或配图时会访问图片服务，书籍正文和账号缓存留在本机。请仅处理自己有权使用的内容。
 
 反馈时请提供操作系统、应用版本、微信读书安装方式和错误文字。请勿上传书籍、导出的 EPUB、账号信息或缓存数据库。提交入口在 [Issues][issues]。
 
 历史版本与未发布改动见[更新日志](CHANGELOG.md)。源码运行、测试和发布流程见[开发说明](docs/DEVELOPMENT.md)。项目代码采用 [MIT License](LICENSE)。
 
 [releases]: https://github.com/alexkwok213/weread-exporter/releases
-[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.8.0
-[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-Setup.exe
-[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-Portable.zip
-[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.8.0/WeReadExporter-Windows-x64-CLI.zip
+[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.0
+[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-Portable.zip
+[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.0/WeReadExporter-Windows-x64-CLI.zip
 [mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-macOS-arm64.dmg
 [mac-demo]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.5.2/WeReadExporter-2.5.2-demo-zh.mp4
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

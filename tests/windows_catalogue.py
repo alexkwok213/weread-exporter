@@ -43,10 +43,56 @@ class CatalogueSnapshotTest(unittest.TestCase):
         broken.execute.side_effect = sqlite3.DatabaseError('stale WAL')
         def open_copy(path, *args, **kwargs):
             return connect(path, *args, **kwargs) if kwargs.get('uri') else broken
-        with patch.object(w, 'read', return_value=self.data), patch.object(w.sqlite3, 'connect', side_effect=open_copy):
+        with patch.object(w, 'read', return_value=self.data), \
+                patch.object(w.sqlite3, 'connect', side_effect=open_copy), patch.object(w.time, 'sleep'):
             with w.catalogue_snapshot('/account') as db:
                 self.assertEqual(db.execute('SELECT id FROM Book').fetchone()[0], 7)
+        self.assertGreater(broken.close.call_count, 1)
+
+    def test_retries_wal_recovery_before_returning_an_older_checkpoint(self):
+        writer = sqlite3.connect(self.source)
+        try:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('INSERT INTO Book VALUES (8)')
+            writer.commit()
+            main = self.source.read_bytes()
+            wal = self.source.with_name('source.db-wal').read_bytes()
+        finally:
+            writer.close()
+        connect = sqlite3.connect
+        broken = Mock()
+        broken.execute.side_effect = sqlite3.DatabaseError('stale WAL')
+        opens = 0
+
+        def open_copy(path, *args, **kwargs):
+            nonlocal opens
+            opens += 1
+            return broken if opens == 1 else connect(path, *args, **kwargs)
+
+        with patch.object(w, 'entries', return_value=['WRReader', 'WRReader-wal']), \
+                patch.object(w, 'read', side_effect=lambda _, path: wal if path.endswith('-wal') else main), \
+                patch.object(w.sqlite3, 'connect', side_effect=open_copy), patch.object(w.time, 'sleep') as wait:
+            with w.catalogue_snapshot('/account') as db:
+                self.assertEqual(db.execute('SELECT id FROM Book ORDER BY id').fetchall(), [(7,), (8,)])
+        wait.assert_called_once()
         broken.close.assert_called_once()
+
+    def test_unused_shelf_table_does_not_block_snapshot(self):
+        db = sqlite3.connect(self.source)
+        try:
+            db.execute('DROP TABLE ShelfItem')
+            db.commit()
+        finally:
+            db.close()
+        with patch.object(w, 'read', return_value=self.source.read_bytes()), patch.object(w.time, 'sleep'):
+            with w.catalogue_snapshot('/account') as snapshot:
+                self.assertEqual(snapshot.execute('SELECT id FROM Book').fetchone()[0], 7)
+
+    def test_permission_errors_are_reported_as_such(self):
+        with patch.object(w, 'read', side_effect=PermissionError('cache unavailable')), patch.object(w.time, 'sleep'):
+            with self.assertRaisesRegex(PermissionError, 'cache unavailable'):
+                with w.catalogue_snapshot('/account'):
+                    self.fail('Unexpected catalogue')
 
     def test_does_not_require_the_clients_unrelated_fts_tokenizer(self):
         db = sqlite3.connect(self.source)
@@ -81,13 +127,19 @@ class CatalogueIsolationTest(unittest.TestCase):
         source.digest = hashlib.sha256()
         source.decoded = {}
         source.get.return_value = b'<html><body>test</body></html>'
-        with patch.object(w, 'entries', return_value=['bad', 'good']), \
-                patch.object(w, 'BookFiles', return_value=source):
-            books = list(w.catalogue(None, '/data/12345678', db))
+        volume = Mock()
+        volume.inode_at.return_value.opendir.return_value = [
+            (Mock(name_str='bad', inode=10), w.EXT4_FT.DIR),
+            (Mock(name_str='good', inode=11), w.EXT4_FT.DIR),
+        ]
+        volume.inodes = {10: Mock(i_crtime=10), 11: Mock(i_crtime=20)}
+        with patch.object(w, 'BookFiles', return_value=source):
+            books = list(w.catalogue(volume, '/data/12345678', db))
         self.assertEqual(len(books), 2)
         self.assertIn('缓存读取失败', books[0].issue)
         self.assertTrue(books[1].ready)
         self.assertEqual(books[1].downloaded, 1)
+        self.assertEqual([book.cached_at for book in books], [10, 20])
 
 
 class CatalogueCacheTest(unittest.TestCase):
@@ -138,6 +190,7 @@ class CatalogueCacheTest(unittest.TestCase):
 
     def test_verified_archive_fingerprint_survives_a_restart(self):
         with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(w, 'find_disk', return_value=Path(tmp) / 'fixture.vhd'), \
                 patch.object(w, 'library', return_value=nullcontext(None)), \
                 patch.object(w, 'entries', side_effect=lambda _, path: {
                     w.DATABASES: ['12345678'],

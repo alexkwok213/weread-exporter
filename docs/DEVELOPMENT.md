@@ -8,9 +8,10 @@
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements-windows.txt
+.\.venv\Scripts\python -m pip install -r requirements-windows-desktop.txt
+.\.venv\Scripts\python scripts/fetch_webview2.py
 .\.venv\Scripts\python -m unittest discover -s tests -p "windows_*.py" -v
-.\.venv\Scripts\python src\win_desktop.py
+.\.venv\Scripts\python src\win_entry.py
 ```
 
 扫描器只读打开 Androws 虚拟磁盘，不挂载磁盘。数据库和 WAL 在经过校验的临时副本上读取；单本异常不会阻断其他书。导出支持 Android 加密 `.res` 包和 TXT 转 EPUB，使用本机缓存所属账号标识还原包头密码并校验 ZIP CRC，不需要登录凭据。
@@ -22,7 +23,7 @@ python -m venv .venv
 ```powershell
 .\.venv\Scripts\python -m pip install pyinstaller==6.22.3
 .\.venv\Scripts\python -m PyInstaller --noconfirm installer/windows.spec
-.\.venv\Scripts\python scripts/package_windows.py --version 2.8.0
+.\.venv\Scripts\python scripts/package_windows.py --version 2.9.0
 .\.venv\Scripts\python tests/windows_installer_smoke.py dist/windows-release/WeReadExporter-Windows-x64-Setup.exe
 ```
 
@@ -37,13 +38,13 @@ python -m venv .venv
 
 ## 发布 Windows 版本
 
-在 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」下记录面向使用者的新增、改进和修复。准备发布时，将本次要发的条目移到对应版本节，例如 `## [2.8.0] - 2026-12-05`。补上与上一个标签的对比链接，并把「未发布」的对比起点改为新标签。
+在 [CHANGELOG.md](../CHANGELOG.md) 的「未发布」下记录面向使用者的新增、改进和修复。准备发布时，将本次要发的条目移到对应版本节，例如 `## [2.9.0] - 2026-12-06`。补上与上一个标签的对比链接，并把「未发布」的对比起点改为新标签。
 
 1. 更新 `src/win_updates.py` 的 `VERSION`。桌面版、CLI 和 Python 包共用它。同步 README 的 Windows 版本和固定下载地址，以及 CLI 指南的版本示例。
 2. 为含 CLI ZIP 的 Windows 版本渲染预览，核对版本变更和附件链接。以下命令在仓库根目录运行。
 
    ```powershell
-   .\.venv\Scripts\python scripts/render_windows_release_notes.py v2.8.0 build\windows-release-preview.md
+   .\.venv\Scripts\python scripts/render_windows_release_notes.py v2.9.0 build\windows-release-preview.md
    ```
 
 3. 将版本变更合入主分支，再为对应提交创建并推送新的 `vX.Y.Z` 标签。安装包显示版本取自该标签。
@@ -60,6 +61,7 @@ python -m venv .venv
 python3 src/worker.py scan
 python3 src/worker.py export --id '账号数字:书籍数字'
 python3 src/worker.py export --id '账号数字:书籍数字' --output "$HOME/Downloads/MyBooks"
+python3 src/worker.py export --id '账号数字:书籍数字' --format markdown
 ```
 
 默认输出为 `~/Downloads/微信读书导出`。运行 `python3 src/worker.py --help` 查看选项。状态和补充图片缓存保存在 `~/Library/Application Support/WeReadExporter/`。若系统拒绝读取缓存，需为运行命令的终端授权完全磁盘访问权限并重启终端。
@@ -96,4 +98,6 @@ python3 scripts/test.py
 
 ## CLI 源码与 Python 安装
 
-`python src/win_cli.py --help` 可运行 Windows CLI；`python -m pip install .` 会安装 `weread-exporter` 命令。AI 调用约定见 [CLI 指南](CLI.md)。GUI 和 CLI 通过 `installer/windows.spec` 构建为两个共享运行环境的可执行文件。
+`python src/win_cli.py --help` 可运行 Windows CLI。`python -m pip install .` 会安装 `weread-exporter` 命令。AI 调用约定见 [CLI 指南](CLI.md)。GUI 和 CLI 通过 `installer/windows.spec` 构建为两个共享运行环境的可执行文件。
+
+Windows 桌面优先使用本机的 WebView2 Evergreen Runtime。运行时缺失时会使用兼容界面，导出和记录仍走同一套逻辑。[WebView2 运行时下载](https://developer.microsoft.com/microsoft-edge/webview2/)

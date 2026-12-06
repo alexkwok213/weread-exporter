@@ -15,6 +15,7 @@ import time
 import urllib.parse
 from xml.etree.ElementTree import ParseError
 import export_core as core
+from text_export import FORMATS, existing_export
 
 DATA = Path.home() / 'Library/Containers/com.tencent.weread/Data'
 SUPPORT = Path.home() / 'Library/Application Support/WeReadExporter'
@@ -125,65 +126,81 @@ def state_load(path):
     if not path.exists():return {}
     return json.loads(path.read_text(encoding='utf-8'))
 
-def state_key(item,output):return item['id']+'|'+str(output)
+def state_key(item, output, output_format='epub'):
+    prefix = '' if output_format == 'epub' else output_format + '|'
+    return prefix + item['id'] + '|' + str(output)
 
-def annotate(items,output,state):
+def annotate(items, output, state, output_format='epub'):
     for item in items:
         item['source_cached']=True
-        saved=state.get(state_key(item,output),{})
-        path=Path(saved.get('epub','/nonexistent-weread-export'))
-        item['exported']=item['fingerprint']==saved.get('fingerprint') and path.is_file()
-        item['epub']=str(path) if item['exported'] else ''
+        saved = state.get(state_key(item, output, output_format), {})
+        path = existing_export(saved) if item['fingerprint'] == saved.get('fingerprint') else ''
+        item['exported'] = bool(path)
+        item['epub'] = path if output_format == 'epub' else ''
+        item['export_path'] = path if output_format != 'epub' else ''
         if item['exported']:item['status']='已导出'
     return items
 
-def scan_books(output,state):
-    items=annotate(list(discover()),output,state)
+def scan_books(output, state, output_format='epub'):
+    items = annotate(list(discover()), output, state, output_format)
     current={item['id'] for item in items}
+    prefix = '' if output_format == 'epub' else output_format + '|'
     for key,saved in state.items():
-        identity,separator,destination=key.partition('|')
-        path=Path(saved.get('epub','/nonexistent-weread-export'))
-        if not separator or destination!=str(output) or identity in current or not path.is_file():
+        if not key.startswith(prefix):
+            continue
+        identity, separator, destination = key[len(prefix):].partition('|')
+        if not separator or destination != str(output) or identity in current:
+            continue
+        path = existing_export(saved)
+        if not path:
             continue
         items.append({'id':identity,'book_id':saved.get('book_id',identity.split(':')[-1]),
             'title':saved['title'],'author':saved.get('author',''),'ready':False,
-            'status':'原缓存已移除，EPUB 已保留','downloaded':0,
+            'status':'原缓存已移除，导出文件已保留','downloaded':0,
             'expected':saved.get('cached_xhtml_files',0),'fingerprint':saved.get('fingerprint',''),
-            'exported':True,'epub':str(path),'source_cached':False})
+            'exported':True,'epub':path if output_format == 'epub' else '',
+            'export_path':path if output_format != 'epub' else '', 'source_cached':False})
         current.add(identity)
     return items
 
-def export_one(identity,output,statefile,cache,seed):
+def export_one(identity, output, statefile, cache, seed, output_format='epub'):
     locks=statefile.parent/'locks';locks.mkdir(parents=True,exist_ok=True)
     digest=hashlib.sha256(identity.encode()).hexdigest()
     with (locks/(digest+'.lock')).open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        return _export_one(identity,output,statefile,cache,seed)
+        return _export_one(identity, output, statefile, cache, seed, output_format)
 
-def _export_one(identity,output,statefile,cache,seed):
+def _export_one(identity, output, statefile, cache, seed, output_format='epub'):
     items=discover();item=next((i for i in items if i['id']==identity),None)
     if not item:raise ExportError('这本书已不在本机缓存中')
     if not item['ready']:raise ExportError(item['status'])
     state=state_load(statefile)
-    annotate([item],output,state)
-    if item['exported']:return {'skipped':True,'result':state[state_key(item,output)]}
-    if seed.is_dir():
+    key = state_key(item, output, output_format)
+    annotate([item], output, state, output_format)
+    if item['exported']:return {'skipped':True,'result':state[key]}
+    if output_format != 'txt' and seed.is_dir():
         for folder in seed.iterdir():
             if folder.is_dir():
                 dest=cache/folder.name;dest.mkdir(parents=True,exist_ok=True)
                 for p in folder.iterdir():
                     if p.is_file() and not (dest/p.name).exists():core.write_image_cache(dest/p.name,p.read_bytes())
     core.BOOKS={item['book_id']:item['metadata']}
-    result=core.export_book(item['book_id'],Path(item['root']),output,cache,True)
+    result = core.export_book(item['book_id'], Path(item['root']), output, cache, True, output_format)
     after=next((i for i in discover() if i['id']==identity),None)
     if not after or after['fingerprint']!=item['fingerprint']:
-        Path(result['epub']).unlink()
+        path = Path(result.get('export_path') or result['epub'])
+        if output_format == 'markdown':
+            folder = path.parent
+            if not folder.is_symlink() and folder.resolve().parent == output.resolve():
+                shutil.rmtree(folder)
+        else:
+            path.unlink()
         raise ExportError('下载内容发生变化，已取消本次导出，稍后将重试')
     result['fingerprint']=item['fingerprint'];result['exported_at']=time.time()
     with (statefile.parent/'export.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         state=state_load(statefile)
-        state[state_key(item,output)]=result
+        state[key]=result
         temp=statefile.with_suffix('.tmp');temp.write_text(json.dumps(state,ensure_ascii=False,indent=2));temp.replace(statefile)
     return {'skipped':False,'result':result}
 
@@ -191,20 +208,21 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['scan','export'])
     parser.add_argument('--id');parser.add_argument('--output',type=Path,default=Path.home()/'Downloads/微信读书导出')
+    parser.add_argument('--format', choices=FORMATS, default='epub')
     parser.add_argument('--state',type=Path,default=SUPPORT/'state.json')
     parser.add_argument('--cache',type=Path,default=SUPPORT/'images')
     parser.add_argument('--seed',type=Path,default=Path(__file__).parent/'image_seed')
     args=parser.parse_args()
     output=args.output.resolve()
     try:
-        if args.action=='scan':response={'books':scan_books(output,state_load(args.state))}
+        if args.action=='scan':response={'books':scan_books(output,state_load(args.state),args.format)}
         else:
-            response=export_one(args.id,output,args.state,args.cache,args.seed)
+            response=export_one(args.id,output,args.state,args.cache,args.seed,args.format)
         print(json.dumps({'ok':True,**response},ensure_ascii=False))
     except PermissionError:
         print(json.dumps({'ok':False,'kind':'permission','error':'需要允许“微信读书导出助手”读取微信读书缓存。请在系统设置 → 隐私与安全性 → 完全磁盘访问权限中添加此应用，然后退出并重新打开。'},ensure_ascii=False))
     except subprocess.CalledProcessError:
-        print(json.dumps({'ok':False,'kind':'network','error':'配图下载失败，尚未保存 EPUB。请检查网络后重试。自动模式会稍后再次尝试。'},ensure_ascii=False))
+        print(json.dumps({'ok':False,'kind':'network','error':'配图下载失败，尚未保存导出文件。请检查网络后重试。自动模式会稍后再次尝试。'},ensure_ascii=False))
     except (UnicodeDecodeError, ValueError, ParseError) as error:
         print(json.dumps({'ok':False,'kind':'format','error':'缓存未下载完成，或加密／文件格式暂不支持：'+str(error)},ensure_ascii=False))
     except sqlite3.DatabaseError:

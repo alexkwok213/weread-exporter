@@ -33,7 +33,7 @@ macos.mkdir(parents=True)
 subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target',
     platform.machine() + '-apple-macos13.0', str(ROOT / 'src/App.swift'),
     '-o', str(macos / 'WeReadExporter')], check=True)
-for name in ('worker.py', 'export_core.py', 'xhtml_compat.py'):
+for name in ('worker.py', 'export_core.py', 'xhtml_compat.py', 'text_export.py'):
     shutil.copy2(ROOT / 'src' / name, resources / name)
 shutil.copy2(ROOT / 'AppIcon.icns', resources / 'AppIcon.icns')
 # Preserve runtime libraries and license files; omit unrelated installed packages.
@@ -51,8 +51,8 @@ info = {'CFBundleName': '微信读书导出助手', 'CFBundleDisplayName': '微�
     'CFBundleIconFile': 'AppIcon.icns', 'CFBundlePackageType': 'APPL',
     'LSMinimumSystemVersion': '13.0', 'NSHighResolutionCapable': True,
     'NSPrincipalClass': 'NSApplication',
-    'NSDocumentsFolderUsageDescription': '读取您已下载的微信读书内容以导出 EPUB。',
-    'NSDownloadsFolderUsageDescription': '将导出的 EPUB 保存在您选择的目录中。'}
+    'NSDocumentsFolderUsageDescription': '读取您已下载的微信读书内容以导出电子书。',
+    'NSDownloadsFolderUsageDescription': '将导出的书籍保存在您选择的目录中。'}
 with (app / 'Contents/Info.plist').open('wb') as handle:
     plistlib.dump(info, handle)
 subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)

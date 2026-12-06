@@ -84,7 +84,39 @@ class CLITest(unittest.TestCase):
         saved = json.loads(self.state_path.read_text('utf-8'))
         self.assertEqual(saved['settings'], self.state['settings'])
         self.assertEqual(saved['preserve_me'], 'unchanged')
+        self.assertGreater(saved['destinations'][str(self.output)]['exports'][self.book.id]['exported_at'], 0)
         self.assertEqual(len(list(self.output.glob('*.epub'))), 1)
+
+    def test_selected_format_does_not_reuse_or_replace_existing_epub_history(self):
+        self.save_export()
+        original = self.state_path.read_bytes()
+        path = self.output / '测试书籍' / '测试书籍.md'
+
+        def export(book, output, output_format):
+            self.assertEqual((book.id, output, output_format), (self.book.id, self.output, 'markdown'))
+            (path.parent / 'images').mkdir(parents=True)
+            path.write_text('# 测试书籍', 'utf-8')
+            return path
+
+        with patch.object(cli, 'scan', return_value=[self.book]), patch.object(cli, 'export', side_effect=export) as create:
+            code, first, _ = self.call('export', '--id', self.book.id, '--format', 'markdown')
+            again, repeated, _ = self.call('export', '--id', self.book.id, '--format', 'markdown')
+        self.assertEqual((code, again, create.call_count), (0, 0, 1))
+        self.assertEqual(first['output_format'], 'markdown')
+        self.assertEqual(first['results'][0]['path'], str(path))
+        self.assertEqual(first['results'][0]['epub'], '')
+        self.assertEqual(repeated['counts']['skipped'], 1)
+        _, markdown, _ = self.call('status', '--format', 'markdown')
+        _, epub, _ = self.call('status')
+        _, txt, _ = self.call('status', '--format', 'txt')
+        self.assertEqual(markdown['books'][0]['path'], str(path))
+        self.assertEqual(epub['books'][0]['epub'], str(self.output / 'existing.epub'))
+        self.assertEqual(txt['count'], 0)
+        saved = json.loads(self.state_path.read_bytes())
+        initial = json.loads(original)
+        self.assertEqual(saved['settings'], initial['settings'])
+        self.assertEqual(saved['destinations'][str(self.output)]['exports'],
+                         initial['destinations'][str(self.output)]['exports'])
 
     def test_updated_fingerprint_is_exported_instead_of_reusing_stale_history(self):
         self.save_export()
@@ -180,14 +212,30 @@ class CLITest(unittest.TestCase):
     def test_scan_limits_work_to_the_selected_account(self):
         def entries(volume, path):
             return ['12345678', '87654321'] if path == library.DATABASES else ['books']
-        with patch.object(library, 'library', return_value=nullcontext(None)), \
+        disk = self.root / 'fixture.vhd'
+        with patch.object(library, 'find_disk', return_value=disk), \
+                patch.object(library, 'library', return_value=nullcontext(None)) as open_cache, \
                 patch.object(library, 'entries', side_effect=entries), \
                 patch.object(library, 'catalogue_snapshot', return_value=nullcontext('db')) as snapshot, \
                 patch.object(library, 'catalogue', return_value=[self.book]) as catalogue:
             books = library.scan({self.book.id})
         self.assertEqual(books, [self.book])
-        snapshot.assert_called_once_with(library.DATABASES + '/12345678')
+        open_cache.assert_called_once_with(disk)
+        snapshot.assert_called_once_with(library.DATABASES + '/12345678', disk)
         catalogue.assert_called_once_with(None, library.DATABASES + '/12345678', 'db', {'1'})
+
+    def test_export_uses_the_desktop_cache_source_for_scanning_and_exporting(self):
+        disk = self.root / 'Custom Cache' / 'data.vhd'
+        self.state['settings']['cache_path'] = str(disk)
+        self.state_path.write_text(json.dumps(self.state), 'utf-8')
+
+        with patch.object(cli, 'scan', return_value=[self.book]) as scan, \
+                patch.object(cli, 'export', side_effect=lambda book, output, **_: self.fake_export(book, output)) as export:
+            code, data, _ = self.call('export', '--id', self.book.id)
+        self.assertEqual(code, 0)
+        self.assertEqual(data['counts']['exported'], 1)
+        scan.assert_called_once_with({self.book.id}, cache_path=disk)
+        export.assert_called_once_with(self.book, self.output, cache_path=disk)
 
 
 if __name__ == '__main__':

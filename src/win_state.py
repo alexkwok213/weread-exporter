@@ -14,6 +14,13 @@ def state_path():
     return Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'WeReadExporter/desktop_state.json'
 
 
+def destination_for(state, output, output_format):
+    destination = state.setdefault('destinations', {}).setdefault(str(output), {'exports': {}, 'failures': {}})
+    if output_format == 'epub':
+        return destination
+    return destination.setdefault('formats', {}).setdefault(output_format, {'exports': {}, 'failures': {}})
+
+
 @contextmanager
 def writer_session(path):
     lock_path = Path(path).with_suffix('.lock')

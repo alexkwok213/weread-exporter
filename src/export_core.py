@@ -2,6 +2,7 @@
 """Export downloaded WeRead EPUB cache files on macOS; source files stay read-only."""
 import argparse
 import base64
+from contextlib import contextmanager
 import ctypes as C
 from datetime import datetime, timezone
 import hashlib
@@ -17,6 +18,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+from text_export import FORMATS, write_text_book
 from xhtml_compat import parse_xhtml
 
 BOOKS = {}
@@ -105,7 +107,16 @@ def image_files(book):
             if folder.is_dir() and folder.name in ('Images', 'images')
             for path in folder.iterdir() if path.is_file()]
 
-def export_book(book_id, root, output, cache, fetch_missing=False):
+@contextmanager
+def publish_lock(output):
+    with (output / '.publish.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def export_book(book_id, root, output, cache, fetch_missing=False, output_format='epub'):
+    if output_format not in FORMATS:
+        raise ValueError('不支持的导出格式')
     metadata = BOOKS[book_id]
     book = root / book_id
     account = root.parent.name
@@ -161,12 +172,32 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
             title.text = next(ch['title'] for ch in metadata['chapters']
                               if relative in [p.split('#', 1)[0] for p in ch['paths']])
         docs[relative] = doc
-    for path in sorted(list((book / 'Styles').glob('*.css')) + list((book / 'css').glob('*.css'))
-                       + list((book / 'wereadstyle').glob('*.css'))):
-        plain = decode_file(read_source(path), account)
-        plain.decode('utf-8')
-        name = str(path.relative_to(book))
-        resources[name], media[name] = plain, 'text/css'
+
+    def write_text():
+        if any(hashlib.sha256(path.read_bytes()).hexdigest() != digest for path, digest in hashes.items()):
+            raise ValueError('A source file changed during export')
+        titles = {}
+        for chapter in metadata['chapters']:
+            path = urllib.parse.unquote(chapter['paths'][0].split('#', 1)[0])
+            titles.setdefault(path, chapter['title'])
+        ordered = dict.fromkeys(urllib.parse.unquote(path.split('#', 1)[0]) for path in expected)
+        chapters = ((path, titles.get(path, ''), docs[path]) for path in ordered)
+        images = {name: (resources[name], mime) for name, mime in media.items() if mime.startswith('image/')}
+        target = write_text_book(output, metadata['title'], metadata['author'], chapters, images,
+                                 output_format, publish_lock(output))
+        return {'book_id': book_id, 'title': metadata['title'], 'author': metadata['author'],
+                'epub': '', 'export_path': str(target.resolve()), 'cached_xhtml_files': len(docs),
+                'toc_entries': len(metadata['chapters'])}
+
+    if output_format == 'txt':
+        return write_text()
+    if output_format == 'epub':
+        for path in sorted(list((book / 'Styles').glob('*.css')) + list((book / 'css').glob('*.css'))
+                           + list((book / 'wereadstyle').glob('*.css'))):
+            plain = decode_file(read_source(path), account)
+            plain.decode('utf-8')
+            name = str(path.relative_to(book))
+            resources[name], media[name] = plain, 'text/css'
     image_cache = book / 'com.hackemist.SDWebImageCache.cachedImages'
     cached = {p.name[:32]: p for p in image_cache.glob('*') if p.is_file()}
 
@@ -227,6 +258,8 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
     if misses:
         raise ValueError(str(len(set(misses))) + ' images absent from local cache; '
                          'use --fetch-missing or provide --image-cache')
+    if output_format == 'markdown':
+        return write_text()
 
     # CSS already falls back to list-style-type when a marker image is absent.
     # Make that fallback explicit so missing decoration cannot block the book.
@@ -387,8 +420,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False):
                         raise ValueError('Missing stylesheet resource: ' + target)
     if any(hashlib.sha256(p.read_bytes()).hexdigest() != digest for p, digest in hashes.items()):
         raise ValueError('A source file changed during export')
-    with (output / '.publish.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    with publish_lock(output):
         safe_title = re.sub(r'[/:\\\x00-\x1f]', '_', metadata['title']).strip(' .') or book_id
         filename = output / (safe_title + '.epub')
         if filename.exists():

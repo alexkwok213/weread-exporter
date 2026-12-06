@@ -1,15 +1,18 @@
 """Mac/Windows behavior parity, including queues, automatic exports and history."""
 from dataclasses import asdict
+import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from win_library import Book
 from win_model import Model, FILTERS
+from win_state import save_state
 
 
 def fixture(n):
@@ -86,6 +89,83 @@ class ModelTest(unittest.TestCase):
         self.model.refresh()
         self.drain()
         self.assertEqual(sum(b.exported for b in self.model.books), 224)
+
+    def test_title_sort_accepts_non_decimal_unicode_digits(self):
+        self.books[0].title = '፩'
+        self.assertIn(self.books[0], self.model.query(sort='书名排序'))
+
+    def test_local_addition_sort_puts_newest_cache_first(self):
+        earlier, later = self.model.query('待导出')[:2]
+        earlier.cached_at, later.cached_at = 100, 200
+        ordered = self.model.query('待导出', sort='本机加入')
+        self.assertEqual(ordered[:2], [later, earlier])
+        self.assertEqual(ordered[-1].cached_at, 0)
+
+    def test_recent_exports_follow_completion_order_and_survive_refresh(self):
+        single, slower, faster = self.model.query('待导出')[:3]
+        self.now = int(time.time()) + 60
+        self.model.start_batch([single])
+        self.drain()
+        self.assertEqual(self.model.query(sort='最近导出')[0].id, single.id)
+        self.assertEqual(self.model.query('已导出')[0].id, single.id)
+
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        original = self.model.exporter
+
+        def export(book, output):
+            if book.id == slower.id and not gate.wait(3):
+                raise TimeoutError('expected the other book to finish first')
+            return original(book, output)
+
+        self.model.exporter = export
+        self.now += 1
+        self.model.start_batch([slower, faster])
+        self.model.active[faster.id][0].result(timeout=3)
+        self.now += 1
+        gate.set()
+        self.drain()
+        expected = [slower.id, faster.id, single.id]
+        self.assertEqual([b.id for b in self.model.query(sort='最近导出')[:3]], expected)
+        self.model.refresh()
+        self.drain()
+        self.assertEqual([b.id for b in self.model.query('已导出', sort='最近导出')[:3]], expected)
+        reopened = Model(self.model.state_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual([b.id for b in reopened.query(sort='最近导出')[:3]], expected)
+
+    def test_older_exports_use_the_existing_file_time(self):
+        earlier, later = self.model.query('已导出', sort='书名排序')[:2]
+        newest = int(time.time()) + 60
+        for book, timestamp in ((earlier, newest - 1), (later, newest)):
+            self.model.destination['exports'][book.id].pop('exported_at', None)
+            os.utime(book.output_file, (timestamp, timestamp))
+        self.model.refresh()
+        self.drain()
+        self.assertEqual(self.model.query('已导出', sort='最近导出')[:2], [later, earlier])
+
+    def test_completed_exports_retry_a_failed_history_write(self):
+        books = self.model.query('待导出')[:2]
+        self.model.start_batch(books)
+        for future, _ in self.model.active.values():
+            future.result(timeout=3)
+        with patch('win_model.save_state', side_effect=PermissionError('测试文件暂时被占用')) as write:
+            self.model.tick()
+            write.assert_called_once()
+            self.assertEqual(self.model.completed, 2)
+            self.assertFalse(self.model.busy or self.model.batch_running)
+            self.assertIn('测试文件暂时被占用', self.model.save_error)
+            self.model.tick()
+            write.assert_called_once()
+
+        self.now += 2
+        with patch('win_model.save_state', wraps=save_state) as write:
+            self.model.tick()
+            write.assert_called_once()
+        self.assertEqual(self.model.save_error, '')
+        reopened = Model(self.model.state_path)
+        self.addCleanup(reopened.close)
+        self.assertTrue({book.id for book in books} <= {book.id for book in reopened.books})
 
     def test_adjusting_concurrency_does_not_interrupt_active_work(self):
         gate = threading.Event()

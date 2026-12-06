@@ -39,8 +39,9 @@ def main():
     cli = output / 'WeReadExporter-Windows-x64-CLI.zip'
     with ZipFile(cli, 'w', ZIP_DEFLATED) as archive:
         for path in files:
-            if path.relative_to(app).as_posix() != 'WeReadWindows.exe':
-                archive.write(path, 'WeReadCLI/' + path.relative_to(app).as_posix())
+            relative = path.relative_to(app)
+            if relative.name != 'WeReadWindows.exe' and not {'win_web', 'webview2-sdk'}.intersection(relative.parts):
+                archive.write(path, 'WeReadCLI/' + relative.as_posix())
         archive.write(ROOT / 'LICENSE', 'WeReadCLI/LICENSE.txt')
     installer = output / 'WeReadExporter-Windows-x64-Setup.exe'
     checksums = []

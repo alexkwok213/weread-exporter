@@ -11,7 +11,7 @@
 | **仅供 AI 或脚本调用** | [命令行工具（ZIP）](https://github.com/alexkwok213/weread-exporter/releases/download/{{tag}}/WeReadExporter-Windows-x64-CLI.zip) |
 | 文件校验 | [SHA256SUMS.txt](https://github.com/alexkwok213/weread-exporter/releases/download/{{tag}}/SHA256SUMS.txt) |
 
-升级前先退出助手，再运行安装包。已有 EPUB 和设置会保留。使用便携包时，请完整解压后打开 `WeReadWindows.exe`。
+升级前先退出助手，再运行安装包。已导出的文件、历史记录和设置会保留。使用便携包时，请完整解压后打开 `WeReadWindows.exe`。
 
 Windows 版读取应用宝电脑版内微信读书的离线下载。安装和导出步骤见 [README](https://github.com/alexkwok213/weread-exporter/blob/{{tag}}/README.md)。AI 和脚本调用见 [CLI 指南](https://github.com/alexkwok213/weread-exporter/blob/{{tag}}/docs/CLI.md)。
 

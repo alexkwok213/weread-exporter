@@ -52,6 +52,23 @@ class TxtExportTest(unittest.TestCase):
         self.assertEqual((self.book / '7_10_o').read_bytes(), self.texts[0].encode())
         self.assertTrue(self.export()['skipped'])
 
+    def test_text_formats_reuse_catalog_order_and_have_independent_history(self):
+        output, state = self.root / 'output', self.root / 'state.json'
+        old = self.export()['result']['epub']
+        for mode in ('markdown', 'txt'):
+            with self.subTest(mode=mode):
+                result = worker.export_one('123:7', output, state, self.root / 'cache', self.root / 'seed', mode)
+                path = Path(result['result']['export_path'])
+                body = path.read_text('utf-8')
+                self.assertFalse(result['skipped'])
+                self.assertLess(body.index('Chapter 1'), body.index('Chapter 2'))
+                self.assertLess(body.index('Chapter 2'), body.index('Chapter 3'))
+                self.assertIn('New paragraph', body)
+                repeated = worker.export_one('123:7', output, state, self.root / 'cache', self.root / 'seed', mode)
+                self.assertTrue(repeated['skipped'])
+                self.assertEqual(worker.scan_books(output, worker.state_load(state), mode)[0]['export_path'], str(path))
+        self.assertEqual(worker.scan_books(output, worker.state_load(state))[0]['epub'], old)
+
     def test_missing_chapter_is_not_ready(self):
         (self.book / '7_2_o').unlink()
         item = worker.discover()[0]

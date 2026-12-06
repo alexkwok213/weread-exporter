@@ -1,4 +1,5 @@
 """Native Windows interface matching the Mac exporter's layout and operations."""
+from collections import Counter
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -9,17 +10,20 @@ import tkinter as tk
 from tkinter import filedialog, font, ttk
 import webbrowser
 
-from win_frame import WindowFrame
-from win_library import find_disk
-from win_menu import MenuBar
+from text_export import FORMATS
+from win_frame import WindowFrame, bind_window_event, run_desktop
+from win_library import CacheNotFound, find_disk
+from win_menu import ChoiceMenu, MenuBar
 from win_model import Model, FILTERS, SORTS
-from win_state import BusyError, state_path, writer_session
+from win_state import state_path
 from win_updates import RELEASES_URL, VERSION, latest_windows_release, version_number
 from win_widgets import (BG, MUTED, SIDE, BLUE, INK, FONT, LINE, HOVER, ROW_ALT, SELECTED, BUTTON_FONT, BUTTON_INK,
-                         ChoiceMenu, FittedLabel, configure_theme)
+                         BookRow, FittedLabel, configure_theme)
 
 COLORS = {'待导出': '#147ad6', '已导出': '#21844a', '导出失败': '#c33c37',
           '未就绪': MUTED, '正在导出…': '#147ad6'}
+FORMAT_LABELS = {'epub': 'EPUB', 'markdown': 'Markdown', 'txt': 'TXT'}
+REFRESH_INTERVAL_MS = 15_000
 
 
 class App:
@@ -32,13 +36,14 @@ class App:
         self.row_slots = []
         self.row_update = None
         self.viewport = None
-        self.first_row = 0
+        self.wrap_width = None
         self.dpi_scale = root.winfo_fpixels('1i') / 96
+        self.screen_width = root.winfo_screenwidth()
         self.row_fonts = [font.Font(root=root, font=(FONT, size)) for size in (10, 9)]
         self.row_height = sum(f.metrics('linespace') for f in self.row_fonts) + self.px(26)
         self.empty = None
         root.title('微信读书导出助手')
-        width = min(self.px(1060), root.winfo_screenwidth() - self.px(48))
+        width = min(self.px(1060), self.screen_width - self.px(48))
         height = min(self.px(700), root.winfo_screenheight() - self.px(96))
         root.geometry(f'{width}x{height}')
         root.minsize(min(self.px(860), width), min(self.px(560), height))
@@ -47,6 +52,7 @@ class App:
         self.choices = ChoiceMenu(root, self.px)
         self.update_results = SimpleQueue()
         self.checking_updates = False
+        self.selecting_cache = False
         self.update_notice = None
         self.about_dialog = None
         self.titlebar = tk.Frame(root, bg=SIDE, height=self.px(32))
@@ -67,28 +73,33 @@ class App:
                                   style='Nav.TRadiobutton', command=lambda: self.render(reset_scroll=True), cursor='hand2')
             btn.pack(fill='x', padx=10, pady=2)
             self.tabs[category] = btn
-        self.wrap = ttk.Frame(root, padding=(24, 20, 24, 14))
-        self.wrap.pack(fill='both', expand=True)
-        toolbar = ttk.Frame(self.wrap)
+        # A plain frame avoids the themed backing pixmap for this full-size panel.
+        self.wrap = tk.Frame(root, bg=BG)
+        self.wrap.pack(fill='both', expand=True, padx=24, pady=(20, 14))
+        toolbar = tk.Frame(self.wrap, bg=BG)
         toolbar.pack(fill='x', pady=(0, self.px(14)))
         gap = self.px(8)
         toolbar.columnconfigure(0, weight=1)
-        for column in (1, 2, 3):
-            toolbar.columnconfigure(column, uniform='action', minsize=self.px(144) + gap)
-        for row in (0, 2):
-            toolbar.rowconfigure(row, uniform='action', minsize=self.px(30))
-        toolbar.rowconfigure(1, minsize=self.px(12))
-
-        title = ttk.Frame(toolbar)
-        title.grid(row=0, column=0, columnspan=2, sticky='w')
+        # Move the fixed-width controls as one window when the search field grows.
+        actions = tk.Frame(toolbar, bg=BG)
+        actions.grid(row=0, column=1, rowspan=3, sticky='nsew')
+        for column in range(3):
+            actions.columnconfigure(column, uniform='action', minsize=self.px(144) + gap)
+        title = tk.Frame(toolbar, bg=BG)
+        title.grid(row=0, column=0, sticky='w')
         self.heading = ttk.Label(title, font=(FONT, 18, 'bold'))
         self.heading.pack(side='left')
         self.count = ttk.Label(title, style='Muted.TLabel')
         self.count.pack(side='left', padx=10, pady=(8, 0))
-        self.refresh = ttk.Button(toolbar, text='刷新书籍', command=self.refresh_books)
-        self.batch = ttk.Button(toolbar, command=self.export_list, style='Primary.TButton')
-        self.refresh.grid(row=0, column=2, sticky='nsew', padx=(gap, 0))
-        self.batch.grid(row=0, column=3, sticky='nsew', padx=(gap, 0))
+        row_height = max(self.px(30), self.heading.winfo_reqheight(), self.count.winfo_reqheight()+8)
+        for panel in (toolbar, actions):
+            for row in (0, 2):
+                panel.rowconfigure(row, uniform='action', minsize=row_height)
+            panel.rowconfigure(1, minsize=self.px(12))
+        self.refresh = ttk.Button(actions, text='刷新书籍', command=self.refresh_books)
+        self.batch = ttk.Button(actions, command=self.export_list, style='Primary.TButton')
+        self.refresh.grid(row=0, column=1, sticky='nsew', padx=(gap, 0))
+        self.batch.grid(row=0, column=2, sticky='nsew', padx=(gap, 0))
 
         field = ttk.Frame(toolbar, style='Search.TFrame', padding=(self.px(9), self.px(4)))
         field.grid(row=2, column=0, sticky='nsew')
@@ -130,63 +141,64 @@ class App:
         entry.bind('<Escape>', lambda e: self.search_var.set(''))
         self.search_var.trace_add('write', search_changed)
         self.sort_var = tk.StringVar(value=SORTS[0])
-        self.sort_button = ttk.Button(toolbar, text=self.sort_var.get(), style='Choice.TButton',
+        self.sort_button = ttk.Button(actions, text=f'排序 · {self.sort_var.get()}', style='Choice.TButton',
                                       command=self.choose_sort, cursor='hand2')
         self.auto_var = tk.BooleanVar(value=self.model.auto)
-        self.auto_button = ttk.Checkbutton(toolbar, variable=self.auto_var, style='TButton',
+        self.auto_button = ttk.Checkbutton(actions, variable=self.auto_var, style='TButton',
                                            command=self.auto_changed, cursor='hand2')
         self.update_auto_label()
         self.limit_var = tk.IntVar(value=self.model.limit)
-        self.limit_button = ttk.Button(toolbar, style='Choice.TButton',
+        self.limit_button = ttk.Button(actions, style='Choice.TButton',
                                        command=self.choose_limit, cursor='hand2')
         self.update_limit_label()
-        for column, button in enumerate((self.sort_button, self.auto_button, self.limit_button), 1):
+        for column, button in enumerate((self.sort_button, self.auto_button, self.limit_button)):
             button.grid(row=2, column=column, sticky='nsew', padx=(gap, 0))
 
         def open_choice(event):
             event.widget.invoke()
             return 'break'
 
-        for trigger in (self.sort_button, self.limit_button):
-            trigger.bind('<Down>', open_choice)
-            trigger.bind('<Return>', open_choice)
         table = tk.Frame(self.wrap, bg=BG)
         table.pack(fill='both', expand=True)
-        header = tk.Frame(table, bg=BG, padx=10, pady=6)
+        header = self.header = tk.Frame(table, bg=BG, padx=10, pady=6)
         table.columnconfigure(0, weight=1)
         table.columnconfigure(1, minsize=self.px(10))
         table.rowconfigure(2, weight=1)
         header.grid(row=0, column=0, sticky='ew')
         self.columns(header)
         for i, label in enumerate(('书名与作者', '导出状态', '操作')):
-            tk.Label(header, text=label, anchor='center' if i == 2 else 'w', bg=BG, fg=MUTED,
-                     font=(FONT, 9), width=1).grid(row=0, column=i, sticky='ew')
+            cell = tk.Label(header, text=label, anchor='center' if i == 2 else 'w', bg=BG, fg=MUTED,
+                            font=(FONT, 9), width=1)
+            cell.grid(row=0, column=i, sticky='ew')
+            cell.bind('<Configure>', self.queue_rows)
         tk.Frame(table, bg=LINE, height=self.px(1)).grid(row=1, column=0, columnspan=2, sticky='ew')
         self.canvas = tk.Canvas(table, highlightthickness=0, bg=BG, height=200)
         self.scrollbar = ttk.Scrollbar(table, orient='vertical', command=self.canvas.yview)
         self.scrollbar.grid(row=2, column=1, sticky='ns', padx=(self.px(2), 0))
         self.canvas.configure(yscrollcommand=self.scroll_changed)
         self.canvas.grid(row=2, column=0, sticky='nsew')
-        self.rows = tk.Frame(self.canvas, bg='white')
-        self.window = self.canvas.create_window(0, 0, window=self.rows, anchor='nw')
         self.canvas.bind('<Configure>', self.queue_rows)
+        self.canvas.bind('<Button-1>', self.click_row)
         self.canvas.bind('<MouseWheel>', self.wheel)
         self.canvas.configure(takefocus=True)
         self.canvas.bind('<Up>', lambda e: self.move_selection(-1))
         self.canvas.bind('<Down>', lambda e: self.move_selection(1))
         self.canvas.bind('<Return>', lambda e: self.row_action(self.selected_book()))
-        tk.Frame(self.wrap, bg=LINE, height=self.px(1)).pack(fill='x', pady=self.px(9))
-        self.detail = ttk.Label(self.wrap, style='Muted.TLabel', wraplength=880)
+        # A taller list moves the footer without repositioning each of its widgets.
+        footer = tk.Frame(self.wrap, bg=BG)
+        footer.pack(fill='x')
+        tk.Frame(footer, bg=LINE, height=self.px(1)).pack(fill='x', pady=self.px(9))
+        self.detail = ttk.Label(footer, style='Muted.TLabel', wraplength=880)
 
-        self.progress_row = ttk.Frame(self.wrap)
+        self.progress_row = ttk.Frame(footer)
         self.progress = ttk.Progressbar(self.progress_row, length=self.px(140), mode='determinate')
         self.progress.pack(side='left')
         self.progress_text = ttk.Label(self.progress_row, style='Muted.TLabel')
         self.progress_text.pack(side='left', padx=10)
         ttk.Button(self.progress_row, text='停止排队', command=self.stop_batch).pack(side='right')
-        self.message = ttk.Label(self.wrap, wraplength=880)
+        self.message = ttk.Label(footer, wraplength=880)
         self.message.pack(fill='x', pady=3)
-        self.error_row = ttk.Frame(self.wrap, style='Error.TFrame', padding=self.px(8))
+        self.error_row = ttk.Frame(footer, style='Error.TFrame', padding=self.px(8))
         self.error_actions = ttk.Frame(self.error_row, style='Error.TFrame')
         self.error_actions.pack(side='right', padx=(self.px(8), 0))
         self.error_action = ttk.Button(self.error_actions, command=self.handle_error, style='Alert.TButton')
@@ -195,14 +207,22 @@ class App:
         self.error = ttk.Label(self.error_row, style='Error.TLabel', wraplength=680)
         self.error.pack(side='left', fill='x', expand=True)
         self.error_actions.bind('<Configure>', lambda e: self.resize_error(self.wrap.winfo_width()))
-        bottom = ttk.Frame(self.wrap)
+        bottom = tk.Frame(footer, bg=BG)
         bottom.pack(fill='x', pady=(8, 0))
         self.location = FittedLabel(bottom, self.row_fonts[1], bg=BG, fg=MUTED)
         self.location.pack(side='left', fill='x', expand=True, padx=(0, self.px(8)))
-        ttk.Button(bottom, text='打开文件夹', command=self.open_folder).pack(side='right')
-        self.choose = ttk.Button(bottom, text='更改', command=self.change_folder)
+        output_actions = tk.Frame(bottom, bg=BG)
+        output_actions.pack(side='right')
+        ttk.Button(output_actions, text='打开文件夹', command=self.open_folder).pack(side='right')
+        self.choose = ttk.Button(output_actions, text='更改', command=self.change_folder)
         self.choose.pack(side='right', padx=8)
-        self.last_checked = ttk.Label(self.wrap, style='Muted.TLabel')
+        self.format_button = ttk.Button(output_actions, style='Choice.TButton', width=20, command=self.choose_format,
+                                        cursor='hand2')
+        self.format_button.pack(side='right')
+        for trigger in (self.sort_button, self.limit_button, self.format_button):
+            trigger.bind('<Down>', open_choice)
+            trigger.bind('<Return>', open_choice)
+        self.last_checked = ttk.Label(footer, style='Muted.TLabel')
         self.last_checked.pack(anchor='w', pady=(5, 0))
         self.install_menubar(entry)
         self.wrap.bind('<Configure>', self.resize)
@@ -210,7 +230,7 @@ class App:
         self.render()
         root.after(150, self.refresh_books)
         root.after(100, self.poll)
-        root.after(15000, self.auto_refresh)
+        root.after(REFRESH_INTERVAL_MS, self.auto_refresh)
 
     def px(self, pixels):
         return round(pixels * self.dpi_scale)
@@ -220,14 +240,17 @@ class App:
             frame.columnconfigure(index, minsize=self.px(minimum), weight=weight)
 
     def resize(self, event):
-        if event.widget == self.wrap:
-            self.detail.configure(wraplength=max(400, event.width-40))
-            self.message.configure(wraplength=max(400, event.width-40))
-            self.resize_error(event.width)
+        if event.width != self.wrap_width:
+            self.wrap_width = event.width
+            self.detail.configure(wraplength=event.width)
+            self.message.configure(wraplength=event.width)
+            if self.error_row.winfo_manager():
+                self.resize_error(event.width)
 
     def resize_error(self, width):
-        self.error.configure(wraplength=max(self.px(120),
-                                            width-self.error_actions.winfo_reqwidth()-self.px(76)))
+        wraplength = max(self.px(120), width-self.error_actions.winfo_reqwidth()-self.px(24))
+        if int(self.error.cget('wraplength')) != wraplength:
+            self.error.configure(wraplength=wraplength)
 
     def wheel(self, event):
         self.canvas.yview_scroll(-int(event.delta / 120), 'units')
@@ -236,10 +259,17 @@ class App:
     def selected_book(self):
         return next((b for b in self.visible if b.id == self.selected), None)
 
+    def click_row(self, event):
+        index = int(self.canvas.canvasy(event.y) // self.row_height)
+        if 0 <= index < len(self.visible):
+            self.select(self.visible[index])
+
     def select(self, book):
-        self.selected = book.id
         self.canvas.focus_set()
-        self.render()
+        if book.id != self.selected:
+            self.selected = book.id
+            self.paint_rows()
+            self.render_selection()
 
     def move_selection(self, step):
         if self.visible:
@@ -257,56 +287,69 @@ class App:
         m = self.model
         old_scroll = 0 if reset_scroll else self.canvas.yview()[0]
         self.visible = m.query(self.filter_var.get(), self.search_var.get(), self.sort_var.get())
-        exported = sum(b.exported for b in m.books)
-        self.summary.config(text=f'共 {len(m.books)} 本 · 已导出 {exported} 本')
+        counts = Counter(m.category(book) for book in m.books)
+        self.summary.config(text=f"共 {len(m.books)} 本 · 已导出 {counts['已导出']} 本")
         for category, button in self.tabs.items():
-            count = len(m.books) if category == '全部' else sum(m.category(b) == category for b in m.books)
+            count = len(m.books) if category == '全部' else counts[category]
             button.config(text=f'{category}  {count}')
-        candidates = [b for b in self.visible if b.ready and not b.exported]
+        candidates = sum(b.ready and not b.exported for b in self.visible)
         blocked = m.busy or m.batch_running
-        self.batch.config(text=f'导出当前列表（{len(candidates)}）', state='disabled' if blocked or not candidates else 'normal')
+        self.batch.config(text=f'导出当前列表（{candidates}）',
+                          state='disabled' if blocked or m.cache_needed or not candidates else 'normal')
         self.refresh.config(state='disabled' if blocked else 'normal')
         self.choose.config(state='disabled' if blocked else 'normal')
+        self.format_button.config(text=f'导出格式 · {FORMAT_LABELS[m.output_format]}',
+                                  state='disabled' if blocked else 'normal')
         self.heading.config(text='全部书籍' if self.filter_var.get() == '全部' else self.filter_var.get())
         self.count.config(text=f'{len(self.visible)} 本')
         self.canvas.configure(scrollregion=(0, 0, 0, len(self.visible)*self.row_height))
         self.canvas.yview_moveto(old_scroll)
         self.paint_rows()
-        selected = self.selected_book()
-        self.detail.config(text=f'《{selected.title}》  {m.detail(selected)}' if selected else '',
-                           foreground=COLORS['导出失败'] if selected and selected.id in m.failures else MUTED)
-        self.detail.pack_forget()
-        if selected:
-            self.detail.pack(fill='x', before=self.message, pady=(0, 5))
+        self.render_selection()
         self.message.config(text=m.message)
-        self.error.config(text=m.error)
-        self.error_action.config(text='查看缓存位置' if m.permission_needed else '查看失败')
-        self.error_row.pack_forget()
-        if m.error:
-            self.error_row.pack(fill='x', before=self.location.master, pady=3)
-        self.error_action.pack_forget()
-        self.show_app.pack_forget()
-        if m.error and (m.permission_needed or m.failures):
-            self.error_action.pack(side='right')
-            if m.permission_needed:
-                self.show_app.pack(side='right', padx=(0, self.px(8)))
-        if m.error:
+        notice = '\n'.join(filter(None, (m.error, m.save_error)))
+        self.error.config(text=notice)
+        action = ('选择缓存文件' if m.cache_needed else
+                  '查看缓存位置' if m.permission_needed else '查看失败')
+        self.error_action.config(text=action, state='disabled' if m.cache_needed and blocked else 'normal')
+        self.pack_when(self.error_row, notice, fill='x', before=self.location.master, pady=3)
+        self.pack_when(self.error_action, m.error and (m.cache_needed or m.permission_needed or m.failures),
+                       side='right')
+        self.pack_when(self.show_app, m.error and m.permission_needed, side='right', padx=(0, self.px(8)))
+        if notice:
             self.resize_error(self.wrap.winfo_width())
-        self.progress_row.pack_forget()
+        self.pack_when(self.progress_row, m.batch_running, fill='x', before=self.message, pady=(0, 6))
         if m.batch_running:
-            self.progress_row.pack(fill='x', before=self.message, pady=(0, 6))
             self.progress.config(maximum=max(1, m.total), value=m.completed)
             self.progress_text.config(text=f'已完成 {m.completed}/{m.total} · 同时导出 {len(m.active)} 本')
         self.location.set_text('导出位置  ' + str(m.output))
         self.last_checked.config(text='上次检查  ' + m.last_checked if m.last_checked else '')
         self.revision = m.revision
 
+    def render_selection(self):
+        selected = self.selected_book()
+        m = self.model
+        if selected:
+            self.detail.config(text=f'《{selected.title}》  {m.detail(selected)}',
+                               foreground=COLORS['导出失败'] if selected.id in m.failures else MUTED)
+        self.pack_when(self.detail, selected, fill='x', before=self.message, pady=(0, 5))
+
+    @staticmethod
+    def pack_when(widget, show, **options):
+        managed = widget.winfo_manager()
+        if show and not managed:
+            widget.pack(**options)
+        elif not show and managed:
+            widget.pack_forget()
+
     def scroll_changed(self, first, last):
         self.scrollbar.set(first, last)
-        if float(first) <= 0 and float(last) >= 1:
-            self.scrollbar.grid_remove()
-        else:
+        show = float(first) > 0 or float(last) < 1
+        managed = self.scrollbar.winfo_manager()
+        if show and not managed:
             self.scrollbar.grid()
+        elif not show and managed:
+            self.scrollbar.grid_remove()
         self.queue_rows()
 
     def queue_rows(self, event=None):
@@ -315,93 +358,70 @@ class App:
 
     def update_rows(self):
         self.row_update = None
-        viewport = (self.canvas.winfo_width(), self.canvas.winfo_height(), self.canvas.canvasy(0))
-        if viewport != self.viewport:
-            self.paint_rows()
+        self.paint_rows(refresh_content=False)
 
-    def make_row(self, slot):
-        row = tk.Frame(self.rows, padx=10, pady=self.px(8))
-        self.columns(row)
-        labels = []
-        for col, color in enumerate((INK, MUTED)):
-            label = FittedLabel(row, self.row_fonts[col], fg=color)
-            label.grid(row=col, column=0, sticky='ew', padx=(0, 18))
-            labels.append(label)
-        status = tk.Frame(row)
-        status.grid(row=0, rowspan=2, column=1, sticky='ew', padx=(0, 8))
-        primary = tk.Label(status, anchor='w', font=(FONT, 9))
-        primary.pack(fill='x')
-        secondary = tk.Label(status, anchor='w', fg=MUTED, font=(FONT, 8))
-        secondary.pack(fill='x')
-        button = ttk.Button(row, width=8, command=lambda: self.row_action(self.visible[self.first_row + slot]))
-        button.grid(row=0, rowspan=2, column=2)
-        for widget in [row, status, primary, secondary] + labels:
-            widget.bind('<Button-1>', lambda e: self.select(self.visible[self.first_row + slot]))
-        for widget in [row, status, primary, secondary, button] + labels:
-            widget.bind('<MouseWheel>', self.wheel)
-        return row, labels, status, primary, secondary, button
-
-    def paint_rows(self):
-        width, height, top = self.canvas.winfo_width(), self.canvas.winfo_height(), self.canvas.canvasy(0)
-        self.viewport = width, height, top
+    def paint_rows(self, *, refresh_content=True):
+        canvas = self.canvas
+        canvas_width, height, top = canvas.winfo_width(), canvas.winfo_height(), canvas.canvasy(0)
+        # The canvas clips the row backgrounds to its viewport. Keeping them
+        # wide avoids redrawing each stripe while the header is still reflowing.
+        width = max(canvas_width, self.screen_width) if self.visible else canvas_width
+        left, _, title_width, _ = self.header.grid_bbox(0, 0)
+        status, _, _, _ = self.header.grid_bbox(1, 0)
+        action_left, _, action_width, _ = self.header.grid_bbox(2, 0)
+        columns = left, title_width-18, status, action_left+action_width//2
+        viewport = width, height, top, columns
+        if not refresh_content and viewport == self.viewport:
+            return
+        self.viewport = viewport
         stride = self.row_height
-        self.first_row = max(0, int(top // stride))
-        stop = max(self.first_row + 1, int((top + height) // stride) + 1)
-        shown = self.visible[self.first_row:stop]
-        self.canvas.coords(self.window, 0, self.first_row*stride)
-        content_height = len(shown)*stride if self.visible else height
-        self.canvas.itemconfigure(self.window, width=width, height=max(1, content_height))
+        first = max(0, int(top // stride))
+        stop = max(first + 1, int((top + height) // stride) + 1)
+        shown = self.visible[first:stop]
         if not shown:
             if self.empty is None:
-                self.empty = tk.Label(self.rows, bg=BG, fg=MUTED, font=(FONT, 12))
-                self.empty.pack(fill='both', expand=True)
+                self.empty = canvas.create_text(0, 0, fill=MUTED, font=(FONT, 12))
             if self.visible:
-                self.empty.config(text='')
+                message = ''
             elif self.model.permission_needed:
-                self.empty.config(text='暂时无法读取微信读书缓存')
+                message = '暂时无法读取微信读书缓存'
             elif self.model.scanning is not None or not self.model.last_checked and not self.model.books:
-                self.empty.config(text='正在读取本机下载…' if not self.model.error else '暂时无法读取本机下载')
+                message = self.model.message if not self.model.error else '暂时无法读取本机下载'
             elif not self.model.books:
-                self.empty.config(text='先在微信读书中下载电子书')
+                message = '先在微信读书中下载电子书'
             else:
-                self.empty.config(text='没有匹配的书籍' if self.search_var.get() else '此分类暂无书籍')
+                message = '没有匹配的书籍' if self.search_var.get() else '此分类暂无书籍'
+            canvas.coords(self.empty, canvas_width//2, top+height//2)
+            canvas.itemconfigure(self.empty, text=message)
         elif self.empty is not None:
-            self.empty.destroy()
+            canvas.delete(self.empty)
             self.empty = None
         while len(self.row_slots) < len(shown):
-            self.row_slots.append(self.make_row(len(self.row_slots)))
-        previous_books = {widgets[-1]: identity for identity, widgets in self.row_widgets.items()}
-        for row, *_, button in self.row_slots[len(shown):]:
-            button.state(('!pressed',))
-            row.place_forget()
+            row = BookRow(canvas, len(self.row_slots), self.row_fonts, self.px, self.row_action)
+            row.button.bind('<MouseWheel>', self.wheel)
+            self.row_slots.append(row)
+        for row in self.row_slots[len(shown):]:
+            row.hide()
         self.row_widgets.clear()
         m = self.model
-        blocked = m.busy or m.batch_running
-        for slot, book in enumerate(shown):
-            index = self.first_row + slot
-            row, labels, status, primary, secondary, button = self.row_slots[slot]
-            self.row_widgets[book.id] = self.row_slots[slot]
-            if previous_books.get(button) != book.id:
-                # A press started on a different book must not activate a recycled row.
-                button.state(('!pressed',))
-            row.place(y=slot*stride, relwidth=1, height=stride)
+        blocked = m.busy or m.batch_running or m.cache_needed
+        for index, (row, book) in enumerate(zip(self.row_slots, shown), first):
+            self.row_widgets[book.id] = row
+            row.layout(width, index*stride, stride, columns)
+            if not refresh_content and row.book is book:
+                continue
             bg = SELECTED if book.id == self.selected else (BG if index % 2 == 0 else ROW_ALT)
-            for widget in [row, status, primary, secondary] + labels:
-                widget.config(bg=bg)
-            for label, value in zip(labels, (book.title, book.author)):
-                label.set_text(value)
             state = m.status(book)
-            primary.config(text='●  ' + state, fg=COLORS[state])
-            secondary.config(text=f'{book.downloaded}/{book.expected} 个正文文件' if book.source_cached
-                             else '缓存已移除 · EPUB 已保留')
+            detail = (f'{book.downloaded}/{book.expected} 个正文文件' if book.source_cached
+                      else '缓存已移除 · 导出文件已保留')
             action = '查看文件' if book.exported else ('重试' if book.id in m.failures else '导出')
-            style = {SELECTED: 'Selected.TButton', ROW_ALT: 'Alternate.TButton'}.get(bg, 'TButton')
-            button.config(text=action, style=style,
-                          state='normal' if book.exported or (book.ready and not blocked) else 'disabled')
+            row.show(book, bg, state, COLORS[state], detail, text=action,
+                     state='normal' if book.exported or (book.ready and not blocked) else 'disabled')
 
     def refresh_books(self):
-        self.model.refresh()
-        self.render()
+        if not self.selecting_cache:
+            self.model.refresh()
+            self.render()
 
     def export_list(self):
         self.model.start_batch(self.visible)
@@ -411,7 +431,7 @@ class App:
         if book is None:
             return
         if book.exported:
-            subprocess.Popen(['explorer.exe', '/select,', str(Path(book.epub).resolve())])
+            subprocess.Popen(['explorer.exe', '/select,', str(Path(book.output_file).resolve())])
         else:
             self.model.start_batch([book])
             self.render()
@@ -431,9 +451,19 @@ class App:
     def choose_sort(self):
         self.choices.open(self.sort_button, SORTS, SORTS.index(self.sort_var.get()), self.sort_changed)
 
+    def choose_format(self):
+        labels = [FORMAT_LABELS[mode] for mode in FORMATS]
+        labels[FORMATS.index('markdown')] = 'Markdown（含配图）'
+        self.choices.open(self.format_button, labels, FORMATS.index(self.model.output_format), self.format_changed)
+
+    def format_changed(self, index):
+        self.model.set_format(FORMATS[index])
+        self.selected = None
+        self.render(reset_scroll=True)
+
     def sort_changed(self, index):
         self.sort_var.set(SORTS[index])
-        self.sort_button.config(text=SORTS[index])
+        self.sort_button.config(text=f'排序 · {SORTS[index]}')
         self.render(reset_scroll=True)
 
     def choose_limit(self):
@@ -461,6 +491,9 @@ class App:
             file_menu.add_command(label=label, command=button.invoke)
         file_menu.add_command(label='打开导出文件夹', command=self.open_folder)
         file_menu.add_separator()
+        file_menu.add_command(label='选择缓存文件…', command=self.choose_cache_file)
+        file_menu.add_command(label='自动查找缓存', command=self.use_automatic_cache)
+        file_menu.add_separator()
         file_menu.add_command(label='退出', command=self.close)
 
         def prepare_file_menu():
@@ -468,6 +501,9 @@ class App:
             for label, button in file_actions:
                 state = 'disabled' if button.instate(('disabled',)) else 'normal'
                 file_menu.entryconfigure(label, state=state)
+            state = 'disabled' if self.model.busy or self.model.batch_running else 'normal'
+            file_menu.entryconfigure('选择缓存文件…', state=state)
+            file_menu.entryconfigure('自动查找缓存', state=state)
 
         file_menu.configure(postcommand=prepare_file_menu)
         edit_menu = self.menus['编辑']
@@ -525,12 +561,11 @@ class App:
         drag_area.bind('<Double-Button-1>', lambda e: self.window_frame.toggle_maximize())
 
         def sync_maximize(event):
-            if event.widget == self.root:
-                glyph = '\ue923' if self.window_frame.is_maximized() else '\ue922'
-                if maximize.cget('text') != glyph:
-                    maximize.configure(text=glyph)
+            glyph = '\ue923' if self.window_frame.is_maximized() else '\ue922'
+            if maximize.cget('text') != glyph:
+                maximize.configure(text=glyph)
 
-        self.root.bind('<Configure>', sync_maximize, add='+')
+        bind_window_event(self.root, '<Configure>', sync_maximize)
 
     def info_dialog(self, title, text):
         dialog = tk.Toplevel(self.root)
@@ -604,15 +639,49 @@ class App:
             side='right', padx=(0, self.px(8)))
 
     def handle_error(self):
+        if self.model.cache_needed:
+            self.choose_cache_file()
+            return
         if self.model.permission_needed:
             try:
-                os.startfile(find_disk().parent)
+                disk = self.model.cache_path
+                if disk is None:
+                    try:
+                        disk = find_disk()
+                    except PermissionError as exc:
+                        if not exc.filename:
+                            raise
+                        disk = Path(exc.filename)
+                os.startfile(disk.parent)
             except OSError as exc:
                 self.model.error = str(exc)
         else:
             self.filter_var.set('导出失败')
             self.search_var.set('')
         self.render()
+
+    def choose_cache_file(self):
+        if self.model.busy or self.model.batch_running:
+            return
+        self.selecting_cache = True
+        try:
+            current = self.model.cache_path
+            path = filedialog.askopenfilename(parent=self.root, title='选择应用宝缓存文件（data.vhd）',
+                                              initialdir=current.parent if current else None,
+                                              filetypes=(('VHD 虚拟磁盘', '*.vhd'),))
+        finally:
+            self.selecting_cache = False
+        if path:
+            try:
+                self.model.set_cache_path(path)
+            except (CacheNotFound, PermissionError) as exc:
+                self.info_dialog('无法读取缓存', str(exc))
+            else:
+                self.render(reset_scroll=True)
+
+    def use_automatic_cache(self):
+        self.model.set_cache_path(None)
+        self.render(reset_scroll=True)
 
     def change_folder(self):
         folder = filedialog.askdirectory(parent=self.root, initialdir=self.model.output)
@@ -629,19 +698,24 @@ class App:
             self.render()
 
     def auto_refresh(self):
-        if self.model.auto:
+        if self.window_frame.resizing:
+            self.root.after(200, self.auto_refresh)
+            return
+        if not self.selecting_cache:
             self.model.refresh()
-        self.root.after(15000, self.auto_refresh)
+        self.root.after(REFRESH_INTERVAL_MS, self.auto_refresh)
 
     def poll(self):
-        self.poll_updates()
-        self.model.tick()
-        if self.model.closing and not self.model.busy:
-            self.model.close()
-            self.root.destroy()
-            return
-        if self.revision != self.model.revision:
-            self.render()
+        # Let the native drag loop redraw before applying completed scans and exports.
+        if not self.window_frame.in_size_move:
+            self.poll_updates()
+            self.model.tick()
+            if self.model.closing and not self.model.busy:
+                self.model.close()
+                self.root.destroy()
+                return
+            if self.revision != self.model.revision:
+                self.render()
         self.root.after(100, self.poll)
 
     def close(self):
@@ -685,22 +759,21 @@ def show_busy(error):
     root.mainloop()
 
 
-def main():
-    try:
-        if sys.platform == 'win32':
-            # Tk 8.6 uses the system DPI when creating its fonts and widgets.
-            from ctypes import windll
-            windll.user32.SetProcessDPIAware()
-        with writer_session(state_path()):
-            root = make_window()
-            root.withdraw()
-            App(root)
-            root.deiconify()
-            root.mainloop()
-    except BusyError as exc:
-        show_busy(exc)
-        return 3
+def launch_tk(instance):
+    if sys.platform == 'win32':
+        from ctypes import windll
+        windll.user32.SetProcessDPIAware()
+    root = make_window()
+    root.withdraw()
+    app = App(root)
+    root.deiconify()
+    app.window_frame.mark_running(instance)
+    root.mainloop()
     return 0
+
+
+def main():
+    return run_desktop(state_path(), launch_tk, show_busy)
 
 
 if __name__ == '__main__':

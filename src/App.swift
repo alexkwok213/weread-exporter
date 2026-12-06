@@ -168,7 +168,8 @@ final class ExportModel: ObservableObject {
         self.concurrencyPreferences = concurrencyPreferences
         let savedLimit = concurrencyPreferences.object(forKey: "maxConcurrentExports") as? Int ?? 3
         maxConcurrentExports = min(8, max(1, savedLimit))
-        auto = UserDefaults.standard.object(forKey: "autoExport") as? Bool ?? true
+        let preferences = UserDefaults.standard
+        auto = preferences.object(forKey: "autoExport") == nil || preferences.bool(forKey: "autoExport")
         output = UserDefaults.standard.string(forKey: "outputDirectory") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/微信读书导出").path
         outputFormat = ExportFormat(rawValue: UserDefaults.standard.string(forKey: "exportFormat") ?? "") ?? .epub
         loadFailures()
@@ -292,7 +293,7 @@ final class ExportModel: ObservableObject {
             self.error = (response.warnings ?? []).joined(separator: " ")
             self.permissionNeeded = false
             self.lastChecked = Date().formatted(date: .omitted, time: .standard)
-            self.message = self.books.isEmpty ? "尚未发现本机下载的电子书" : "已识别 \(self.books.count) 本书（含历史导出）"
+            self.message = self.books.isEmpty ? "尚未发现本机下载的电子书" : ""
             let stable = self.books.filter { book in
                 book.ready && !book.exported && self.previous[book.id] == book.fingerprint && (self.retryAfter[book.id] ?? .distantPast) <= Date()
             }
@@ -451,49 +452,29 @@ final class ExportModel: ObservableObject {
 
 struct ContentView: View {
     @ObservedObject var model: ExportModel
+    @Binding var sort: LibrarySort
     @State private var selectedFilter: LibraryFilter? = .all
-    private var filter: LibraryFilter { selectedFilter ?? .all }
     @State private var search = ""
-    @State private var sort: LibrarySort = .pendingFirst
     @State private var selectedBook: Book.ID?
-    var visibleBooks: [Book] {
-        LibraryQuery.books(model.books, filter: filter, search: search, sort: sort, failed: model.failedIDs)
-    }
-    var candidates: [Book] { visibleBooks.filter { $0.ready && !$0.exported } }
-    func count(_ category: LibraryFilter) -> Int {
-        model.books.filter { category.contains($0, failed: model.failedIDs) }.count
-    }
-    func status(_ book: Book) -> String {
-        if model.exportingBookIDs.contains(book.id) { return "正在导出…" }
-        if book.exported { return "已导出" }
-        if model.failures[book.id] != nil { return "导出失败" }
-        return book.ready ? "待导出" : "未就绪"
-    }
-    func color(_ book: Book) -> Color {
-        if book.exported { return .green }
-        if model.failures[book.id] != nil { return .red }
-        return book.ready ? .blue : .secondary
-    }
+
+    private var filter: LibraryFilter { selectedFilter ?? .all }
+    private var working: Bool { model.busy || model.batchRunning }
+
     var body: some View {
-        HStack(spacing: 0) {
-            List(selection: $selectedFilter) {
-                Section("书库") {
-                    ForEach(LibraryFilter.allCases) { category in
-                        HStack {
-                            Label(category.rawValue, systemImage: category.icon)
-                            Spacer()
-                            Text(count(category).formatted()).monospacedDigit().foregroundStyle(.secondary)
-                        }.tag(category)
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .frame(width: 156)
-            Divider()
+        NavigationSplitView {
+            sidebar
+        } detail: {
             shelf
+                .toolbar { libraryToolbar }
         }
-        .frame(minWidth: 960, minHeight: 560)
+        .navigationSplitViewStyle(.balanced)
+        .searchable(text: $search, placement: .toolbar, prompt: "搜索书名或作者")
+        .frame(minWidth: 820, minHeight: 510)
         .onAppear { model.start() }
+        .onChange(of: selectedFilter) { _ in selectedBook = nil }
+        .onChange(of: search) { _ in selectedBook = nil }
+        .onChange(of: sort) { _ in selectedBook = nil }
+        .onChange(of: model.outputFormat) { _ in selectedBook = nil }
         .alert("检查 Mac 更新", isPresented: $model.showingUpdate) {
             Button("打开发布页") { model.showReleases() }
             Button("关闭", role: .cancel) {}
@@ -501,164 +482,342 @@ struct ContentView: View {
             Text(model.updateMessage)
         }
     }
-    private var shelf: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "books.vertical.fill").font(.system(size: 28)).foregroundStyle(.blue)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("微信读书导出助手").font(.title2.bold())
-                    Text("共 \(model.books.count) 本 · 已导出 \(count(.exported)) 本").font(.callout).foregroundStyle(.secondary)
+
+    private var sidebar: some View {
+        List(selection: $selectedFilter) {
+            Section("书库") {
+                ForEach(LibraryFilter.allCases) { category in
+                    HStack(spacing: 10) {
+                        Label(category == .all ? "全部书籍" : category.rawValue, systemImage: category.icon)
+                            .labelStyle(.titleAndIcon)
+                        Spacer()
+                        Text(count(category).formatted())
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .tag(category)
                 }
-                Spacer()
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 240)
+    }
+
+    @ToolbarContentBuilder
+    private var libraryToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                model.refresh()
+            } label: {
+                Label("刷新书籍", systemImage: "arrow.clockwise")
+            }
+            .disabled(working)
+            .help("刷新书籍（⌘R）")
+
+            Menu {
+                Picker("排序", selection: $sort) {
+                    ForEach(LibrarySort.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            } label: {
+                Label("排序", systemImage: "arrow.up.arrow.down")
+            }
+            .accessibilityLabel("排序")
+            .help("排序")
+
+            Menu {
+                Toggle("自动导出", isOn: $model.auto)
                 Picker("同时导出", selection: $model.maxConcurrentExports) {
                     ForEach(1...8, id: \.self) { count in
                         Text("\(count) 本").tag(count)
                     }
-                }.fixedSize()
-                    .help("调整后立即用于后续任务，正在导出的书籍不会中断。")
-                Button("自动导出：\(model.auto ? "开启" : "关闭")") { model.auto.toggle() }
-                    .help("开启后每 15 秒检查本机下载，内容齐全并稳定后自动导出。")
-                Button("刷新书籍") { model.refresh() }.disabled(model.busy || model.batchRunning)
-            }
-            Divider()
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索书名或作者", text: $search).textFieldStyle(.plain)
-                        .accessibilityLabel("搜索书名或作者")
-                    if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).help("清除搜索")
-                            .accessibilityLabel("清除搜索")
-                    }
-                }.padding(7).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                Picker("排序", selection: $sort) {
-                    ForEach(LibrarySort.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().frame(width: 140)
-                Button("导出当前列表（\(candidates.count)）") { model.exportBatch(candidates) }
-                    .disabled(candidates.isEmpty || model.busy || model.batchRunning)
-                    .help("最多同时导出 \(model.maxConcurrentExports) 本当前列表中已下载齐全、尚未导出的书籍。")
-            }
-            HStack {
-                Text("显示 \(visibleBooks.count) / \(model.books.count) 本").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if filter == .waiting {
-                    Text("等待下载齐全，或当前格式暂不支持").font(.caption).foregroundStyle(.secondary)
                 }
-                if model.busy { ProgressView().controlSize(.small) }
+            } label: {
+                Label("导出设置", systemImage: "slider.horizontal.3")
             }
-            if model.books.isEmpty && model.busy {
-                Text("正在读取本机下载…").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.books.isEmpty {
+            .accessibilityLabel("导出设置")
+            .help("设置自动导出与并发数")
+        }
+    }
+
+    private var shelf: some View {
+        let books = LibraryQuery.books(model.books, filter: filter, search: search, sort: sort, failed: model.failedIDs)
+        let candidates = books.filter { $0.ready && !$0.exported }
+        return VStack(spacing: 0) {
+            HStack(alignment: .lastTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(filter == .all ? "全部书籍" : filter.rawValue)
+                        .font(.system(size: 29, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(bookSummary(books.count))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !model.lastChecked.isEmpty {
+                    Text("上次检查 \(model.lastChecked)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, 16)
+            .padding(.bottom, 16)
+
+            if model.books.isEmpty && working {
                 VStack(spacing: 10) {
-                    Image(systemName: model.permissionNeeded ? "lock.shield" : "arrow.down.book")
-                        .font(.largeTitle).foregroundStyle(.secondary)
-                    Text(model.permissionNeeded ? "暂时无法读取微信读书缓存" : "先在微信读书中下载电子书")
-                    Text(model.permissionNeeded ? "请刷新此应用的系统授权，然后重新打开。" : "下载后点击刷新，或等待自动识别。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if visibleBooks.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: search.isEmpty ? "checkmark.circle" : "magnifyingglass")
-                        .font(.largeTitle).foregroundStyle(.secondary)
-                    Text(search.isEmpty ? "此分类暂无书籍" : "没有匹配的书籍")
-                    if !search.isEmpty { Button("清除搜索") { search = "" } }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ProgressView().controlSize(.small)
+                    Text("正在读取本机下载…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if books.isEmpty {
+                emptyLibrary
             } else {
-                Table(visibleBooks, selection: $selectedBook) {
-                    TableColumn("书名") { book in
-                        Text(book.title).lineLimit(1).help(book.title).fontWeight(.medium)
-                    }.width(min: 190, ideal: 280)
-                    TableColumn("作者") { book in
-                        Text(book.author).lineLimit(1).foregroundStyle(.secondary).help(book.author)
-                    }.width(min: 85, ideal: 130, max: 180)
-                    TableColumn("状态") { book in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(status(book)).foregroundStyle(color(book))
-                            if book.source_cached == false {
-                                Text("缓存已移除 · 导出文件已保留").font(.caption2).foregroundStyle(.secondary)
-                            } else if book.source_cached == true {
-                                Text("\(book.downloaded)/\(book.expected) 个正文文件").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }.padding(.vertical, 3)
-                            .help(model.failures[book.id]?.message ?? book.status)
-                    }.width(140)
-                    TableColumn("操作") { book in
-                        if book.exported {
-                            Button("查看文件") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.exportFile)])
-                            }.controlSize(.small)
-                        } else {
-                            Button(model.failures[book.id] == nil ? "导出" : "重试") { model.export(book) }
-                                .controlSize(.small).disabled(model.busy || model.batchRunning || !book.ready)
-                        }
-                    }.width(80)
-                }
-                .tableStyle(.inset(alternatesRowBackgrounds: true))
-                .id([filter.rawValue, search, sort.rawValue])
+                bookTable(books)
             }
-            Divider()
-            if let id = selectedBook, let book = visibleBooks.first(where: { $0.id == id }) {
-                Text("《\(book.title)》：" + (model.failures[id]?.message ?? book.status))
-                    .font(.caption).foregroundStyle(model.failures[id] == nil ? Color.secondary : .red)
-                    .lineLimit(2).textSelection(.enabled)
+
+            if let id = selectedBook, let book = books.first(where: { $0.id == id }) {
+                let failure = model.failures[id]?.message
+                Text(failure ?? book.status)
+                    .font(.caption)
+                    .foregroundStyle(failure == nil ? Color.secondary : .red)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 10)
             }
-            if model.batchRunning {
-                HStack {
-                    ProgressView(value: Double(model.batchCompleted), total: Double(model.batchTotal)).frame(width: 180)
-                    Text("已完成 \(model.batchCompleted)/\(model.batchTotal) · 同时导出 \(model.exportingBookIDs.count) 本").font(.caption)
-                    Spacer()
-                    Button("停止排队") { model.stopBatch() }.controlSize(.small)
-                }
-            }
-            Text(model.message).font(.callout).lineLimit(2).textSelection(.enabled)
+
             if !model.error.isEmpty {
-                HStack(alignment: .top) {
-                    Text(model.error).font(.caption).foregroundStyle(.red).lineLimit(3)
-                        .textSelection(.enabled).help(model.error)
-                    Spacer()
-                    if model.permissionNeeded {
-                        Button("打开权限设置") { model.settings() }
-                        Button("显示此应用") { model.showApp() }
-                    } else {
-                        Button("查看失败") { selectedFilter = .failed; search = "" }.controlSize(.small)
-                    }
-                }
+                feedback
             }
-            HStack {
-                Text("导出位置：\(model.output)").font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle).help(model.output)
-                Spacer()
-                Picker("导出格式", selection: Binding(get: { model.outputFormat }, set: model.chooseFormat)) {
-                    ForEach(ExportFormat.allCases) { Text($0.label).tag($0) }
-                }.fixedSize().disabled(model.busy || model.batchRunning)
-                    .help("用于单本、批量和自动导出。")
-                Button("更改") { model.chooseOutput() }.disabled(model.busy || model.batchRunning).controlSize(.small)
-                Button("打开文件夹") { model.showOutput() }.controlSize(.small)
+
+            Divider()
+            footer(candidates)
+        }
+    }
+
+    private func bookTable(_ books: [Book]) -> some View {
+        Table(books, selection: $selectedBook) {
+            TableColumn("书名") { book in
+                Text(book.title)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .help(book.title)
             }
-            if !model.lastChecked.isEmpty {
-                Text("上次检查：\(model.lastChecked)").font(.caption2).foregroundStyle(.secondary)
+            .width(min: 168, ideal: 290)
+
+            TableColumn("作者") { book in
+                Text(book.author)
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .help(book.author)
+            }
+            .width(min: 72, ideal: 135, max: 180)
+
+            TableColumn("状态") { book in
+                let label = bookStatus(book)
+                let tone = statusColor(book)
+                Label(label, systemImage: statusIcon(book))
+                    .font(.callout)
+                    .foregroundStyle(tone)
+                    .padding(.vertical, 5)
+                    .help(model.failures[book.id]?.message ?? book.status)
+                    .accessibilityLabel(label)
+            }
+            .width(min: 85, ideal: 115, max: 130)
+
+            TableColumn("操作") { book in
+                rowAction(book)
+            }
+            .width(52)
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .id([filter.rawValue, search, sort.rawValue])
+        .padding(.horizontal, 14)
+    }
+
+    private var emptyLibrary: some View {
+        let noDownloads = model.books.isEmpty
+        let denied = noDownloads && model.permissionNeeded
+        let symbol = denied ? "lock.shield" : noDownloads ? "books.vertical" : search.isEmpty ? "tray" : "magnifyingglass"
+        let title = denied ? "需要读取权限" : noDownloads ? "暂无本机下载" : search.isEmpty ? "此分类暂无书籍" : "没有匹配的书籍"
+        return VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title).font(.title3.weight(.medium))
+            if noDownloads && !denied {
+                Text("在微信读书下载电子书后，点工具栏的刷新。")
+                    .foregroundStyle(.secondary)
+            } else if !search.isEmpty && !noDownloads {
+                Button("清除搜索") { search = "" }.buttonStyle(.bordered)
             }
         }
-        .padding(18)
-        .onChange(of: selectedFilter) { _ in selectedBook = nil }
-        .onChange(of: search) { _ in selectedBook = nil }
-        .onChange(of: sort) { _ in selectedBook = nil }
-        .onChange(of: model.outputFormat) { _ in selectedBook = nil }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var feedback: some View {
+        HStack(spacing: 10) {
+            Image(systemName: model.permissionNeeded ? "lock" : "exclamationmark.circle")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(model.error)
+                .font(.callout)
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .help(model.error)
+            Spacer(minLength: 4)
+            if model.permissionNeeded {
+                Button("打开权限设置") { model.settings() }
+                Button("显示此应用") { model.showApp() }
+            } else if !model.failedIDs.isEmpty {
+                Button("查看失败") { selectedFilter = .failed; search = "" }
+            }
+        }
+        .controlSize(.small)
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 26)
+        .padding(.bottom, 10)
+    }
+
+    private func footer(_ candidates: [Book]) -> some View {
+        VStack(spacing: 9) {
+            if working || !model.message.isEmpty {
+                HStack(spacing: 7) {
+                    if model.batchRunning {
+                        ProgressView(value: Double(model.batchCompleted), total: Double(model.batchTotal))
+                            .frame(width: 96)
+                        Text("已完成 \(model.batchCompleted)/\(model.batchTotal) · 正在导出 \(model.exportingBookIDs.count) 本")
+                            .monospacedDigit()
+                        Spacer()
+                        Button("停止排队") { model.stopBatch() }.controlSize(.small)
+                    } else {
+                        if model.busy {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(model.message).lineLimit(1).help(model.message)
+                        Spacer()
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 12) {
+                Menu {
+                    Button("打开导出文件夹") { model.showOutput() }
+                    Button("更改导出位置…") { model.chooseOutput() }.disabled(working)
+                } label: {
+                    Label(URL(fileURLWithPath: model.output).lastPathComponent, systemImage: "folder")
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 236, alignment: .leading)
+                .help(model.output)
+                .accessibilityLabel("导出位置")
+
+                Spacer(minLength: 2)
+
+                Picker("导出格式", selection: Binding(get: { model.outputFormat }, set: model.chooseFormat)) {
+                    ForEach(ExportFormat.allCases) { format in
+                        Text(format == .markdown ? "Markdown" : format.label).tag(format)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .tint(.gray)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(working)
+                .help("导出格式。Markdown 保留配图。")
+
+                Button {
+                    model.exportBatch(candidates)
+                } label: {
+                    Label(candidates.isEmpty ? "导出当前列表" : "导出 \(candidates.count) 本", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(candidates.isEmpty || working)
+                .help("导出当前列表中已下载齐全、尚未导出的书籍")
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private func rowAction(_ book: Book) -> some View {
+        let failed = model.failures[book.id] != nil
+        let title = book.exported ? "在访达中显示" : failed ? "重试导出" : "导出"
+        let icon = book.exported ? "folder" : failed ? "arrow.clockwise" : "square.and.arrow.up"
+        let isDisabled = !book.exported && (working || !book.ready)
+        return Button {
+            if book.exported {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: book.exportFile)])
+            } else {
+                model.export(book)
+            }
+        } label: {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 28, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(Color.secondary.opacity(isDisabled ? 0.44 : 1))
+        .disabled(isDisabled)
+        .help(title)
+        .accessibilityLabel("\(title)《\(book.title)》")
+    }
+
+    private func bookSummary(_ visibleCount: Int) -> String {
+        if filter == .all && search.isEmpty {
+            return "\(visibleCount.formatted()) 本书 · \(count(.exported).formatted()) 本已导出"
+        }
+        return "\(visibleCount.formatted()) 本书"
+    }
+
+    private func count(_ category: LibraryFilter) -> Int {
+        model.books.filter { category.contains($0, failed: model.failedIDs) }.count
+    }
+
+    private func bookStatus(_ book: Book) -> String {
+        if model.exportingBookIDs.contains(book.id) { return "正在导出" }
+        if book.exported { return "已导出" }
+        if model.failures[book.id] != nil { return "导出失败" }
+        return book.ready ? "待导出" : "未就绪"
+    }
+
+    private func statusColor(_ book: Book) -> Color {
+        if book.exported { return .green }
+        if model.failures[book.id] != nil { return .red }
+        return .secondary
+    }
+
+    private func statusIcon(_ book: Book) -> String {
+        if model.exportingBookIDs.contains(book.id) { return "arrow.clockwise" }
+        if book.exported { return "checkmark.circle" }
+        if model.failures[book.id] != nil { return "exclamationmark.circle" }
+        return book.ready ? "tray" : "clock"
     }
 }
 
 @main
 struct WeReadExporterApp: App {
     @StateObject private var model = ExportModel()
+    @State private var sort: LibrarySort = .pendingFirst
 
     var body: some Scene {
         Window("微信读书导出助手", id: "library") {
-            ContentView(model: model)
+            ContentView(model: model, sort: $sort)
         }
         .windowStyle(.titleBar)
-        .defaultSize(width: 1060, height: 680)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1060, height: 690)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("更改导出位置…") { model.chooseOutput() }
@@ -675,6 +834,19 @@ struct WeReadExporterApp: App {
                 Button("刷新书籍") { model.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.busy || model.batchRunning)
+                Picker("排序", selection: $sort) {
+                    ForEach(LibrarySort.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            }
+            CommandMenu("导出") {
+                Toggle("自动导出", isOn: $model.auto)
+                Picker("同时导出", selection: $model.maxConcurrentExports) {
+                    ForEach(1...8, id: \.self) { count in
+                        Text("\(count) 本").tag(count)
+                    }
+                }
             }
             CommandGroup(replacing: .help) {
                 Button("检查 Mac 更新…") { model.checkForUpdates() }

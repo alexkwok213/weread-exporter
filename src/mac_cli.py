@@ -50,7 +50,7 @@ def version():
     plist = Path(__file__).resolve().parents[1] / 'Info.plist'
     if plist.is_file():
         return plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
-    return '2.10.0'
+    return '2.10.1'
 
 
 def saved_preferences():

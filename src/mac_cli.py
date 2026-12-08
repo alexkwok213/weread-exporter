@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 import worker
-from text_export import FORMATS
+from pdf_export import MAC_FORMATS
 
 BUNDLE_ID = 'io.github.alexkwok213.WeReadExporter'
 COUNTS = ('exported', 'skipped', 'not_ready', 'not_found', 'failed', 'cancelled')
@@ -31,7 +31,7 @@ def parser():
     common.add_argument('--state', type=Path, default=worker.SUPPORT / 'state.json')
     common.add_argument('--output', type=Path)
     common.add_argument('--data', type=Path, help='WeRead Data folder containing Library and Documents')
-    common.add_argument('--format', choices=FORMATS, default='epub')
+    common.add_argument('--format', choices=MAC_FORMATS, default='epub')
     commands = root.add_subparsers(dest='command', required=True)
     status = commands.add_parser('status', parents=[common], help='Read existing exports without scanning the cache')
     status.add_argument('--query', default='')
@@ -70,6 +70,7 @@ def view(book, fresh):
             'exported': book['exported'], 'epub': book['epub'], 'path': book['export_path'],
             'cached_at': book.get('cached_at'), 'exported_at': book.get('exported_at'),
             'downloaded_files': book['downloaded'], 'expected_files': book['expected'],
+            'shelf_group': book.get('shelf_group'),
             'error': book['status'] if status == 'not_ready' else '', 'warning': book.get('warning', '')}
 
 

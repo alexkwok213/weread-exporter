@@ -98,6 +98,43 @@ class MacCLITest(unittest.TestCase):
         self.assertIsNone(history['books'][0]['source_cached'])
         self.assertEqual(len(json.loads(self.state.read_text())), 6)
 
+    @unittest.skipUnless(Path('/Applications/Google Chrome.app').is_dir() or
+                         (Path.home() / 'Applications/Google Chrome.app').is_dir(),
+                         'Google Chrome is required for PDF export')
+    def test_pdf_export_embeds_images_and_preserves_epub_history(self):
+        args = ('--id', '123:1')
+        epub = Path(self.cli('export', *args)['results'][0]['path'])
+        original = epub.read_bytes()
+        result = self.cli('export', *args, '--format', 'pdf')
+        pdf = Path(result['results'][0]['path'])
+        self.assertEqual(pdf.suffix, '.pdf')
+        self.assertEqual(epub.read_bytes(), original)
+        self.assertRegex(pdf.read_bytes(), rb'/Subtype\s*/Image\b')
+        check = self.root / 'check.swift'
+        check.write_text(
+            'import PDFKit\n'
+            'let url = URL(fileURLWithPath: CommandLine.arguments[1])\n'
+            'let book = PDFDocument(url: url)\n'
+            'print(book?.string ?? "")\n', encoding='utf-8')
+        text = subprocess.check_output(['xcrun', 'swift', str(check), str(pdf)], text=True)
+        self.assertIn('正文', text)
+        self.assertEqual(self.cli('export', *args, '--format', 'pdf')['counts']['skipped'], 1)
+        self.assertEqual(self.cli('status', '--format', 'pdf')['count'], 1)
+        self.assertEqual(self.cli('status', '--format', 'epub')['count'], 1)
+
+    def test_scan_uses_local_shelf_group_assignments(self):
+        path = self.data / 'Documents/WeReadDB_123.db'
+        with sqlite3.connect(path) as db:
+            db.execute('alter table WRBook add column archive TEXT')
+            db.execute('create table WRArchive(archiveId TEXT,name TEXT,bookIds BLOB)')
+            db.execute("insert into WRArchive values('shelf-1','待阅',NULL)")
+            db.execute("update WRBook set archive='shelf-1' where bookId='1'")
+            db.execute("update WRBook set archive='deleted' where bookId='2'")
+        result = self.cli('scan', '--id', '123:1', '--id', '123:2')
+        by_id = {book['id']: book for book in result['books']}
+        self.assertEqual(by_id['123:1'].get('shelf_group'), {'id': '123:shelf-1', 'name': '待阅'})
+        self.assertIsNone(by_id['123:2'].get('shelf_group'))
+
     def test_batch_reports_missing_id_without_losing_success(self):
         result = self.cli('export', '--id', '123:1', '--id', '123:99', '--format', 'txt', code=1)
         self.assertEqual(result['counts']['exported'], 1)

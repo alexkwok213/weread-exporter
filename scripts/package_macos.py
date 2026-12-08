@@ -70,9 +70,9 @@ def package(runtime, identity, profile, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='.weread-macos-', dir=output.parent) as temporary:
         work = Path(temporary)
-        stage = work / 'stage'
+        stage = work / 'macos-build.noindex'
         subprocess.run([sys.executable, str(ROOT / 'scripts/build.py'),
-                        '--python-runtime', str(runtime), '--output', str(stage)], check=True)
+                        '--python-runtime', str(runtime), '--output', str(work)], check=True)
         app = stage / (APP_NAME + '.app')
         sign_application(app, identity)
         subprocess.run([str(app / 'Contents/Resources/weread-exporter'), '--version'], check=True)

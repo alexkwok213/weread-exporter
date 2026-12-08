@@ -76,10 +76,15 @@ class MacReleaseTest(unittest.TestCase):
 
                 def tool(args, **kwargs):
                     if args[0] == sys.executable:
-                        info = Path(args[-1]) / (release.APP_NAME + '.app') / 'Contents/Info.plist'
+                        output = Path(args[-1]) / 'macos-build.noindex'
+                        info = output / (release.APP_NAME + '.app') / 'Contents/Info.plist'
                         info.parent.mkdir(parents=True)
                         info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '2.10.2'}))
                     elif args[:2] == ['/usr/bin/hdiutil', 'create']:
+                        stage = Path(args[args.index('-srcfolder') + 1])
+                        self.assertEqual(stage.name, 'macos-build.noindex')
+                        self.assertEqual(sorted(entry.name for entry in stage.iterdir()),
+                                         ['Applications', release.APP_NAME + '.app'])
                         Path(args[-1]).write_bytes(b'disk-image')
                     elif args[:3] == ['xcrun', 'notarytool', 'submit']:
                         return subprocess.CompletedProcess(args, 0, stdout=f'{{"status":"{status}","id":"test"}}')

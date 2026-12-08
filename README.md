@@ -16,13 +16,13 @@
 | 平台 | 安装包 | 使用要求 |
 | --- | --- | --- |
 | **Windows 10／11 x64** | [安装版（EXE，推荐）][windows-setup] · [免安装版（ZIP）][windows-portable] | 应用宝电脑版内安装的微信读书 |
-| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.2）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
+| **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.4）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
 Windows 最新版 [v2.9.1][windows-release] 修复快速横向或纵向拉大窗口时的闪白。新露出的区域会先显示顶栏、侧栏或书库对应的底色，再接上 WebView2 的下一帧。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
 
-Mac 最新版 [v2.10.2][mac-release] 在书库主界面提供自动导出开关，首次使用默认关闭。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
+Mac 最新版 [v2.10.4][mac-release] 支持按微信读书分组浏览和导出，并修复大体积 PDF 的导出失败。网页版微信读书、其他安卓模拟器和 Intel Mac 暂未支持。
 
 ## 快速开始
 
@@ -50,10 +50,12 @@ https://github.com/user-attachments/assets/086f5e96-04a0-4063-ba92-38f88f89d987
 
 ## 导出与查看
 
-- **导出格式**可在窗口底部选择 EPUB、Markdown 或 TXT。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。
+- **导出格式**可在窗口底部选择 EPUB、Markdown 或 TXT。macOS 另可选择 PDF。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。
 - **Markdown 与 TXT**直接从本机下载的章节生成。Markdown 每本书使用一个目录，保留书名、作者、章节、图注和配图，移动时请保留同目录下的 `images`。TXT 是单个 UTF-8 文件，保留文字与章节顺序。
+- **PDF（macOS）**将正文和配图放进一个文件，正文可选中和搜索。此格式调用本机安装在「应用程序」里的 Google Chrome 生成，通常比 EPUB 大。
 - **自动导出**。Mac 2.10.2 在书库主界面提供开关，首次使用时关闭。开启后，新下载完成且缓存稳定的书籍会自动入队，切换格式时只刷新该格式的导出记录。Windows 默认开启自动导出。
 - **手动导出**可进入「待导出」，按书名或作者搜索。用书籍行的导出按钮处理单本，或用批量导出按钮处理筛选结果中已就绪且尚未导出的书。
+- **微信读书分组（macOS）**。左侧显示本机已下载书籍所属的微信读书书架分组。选中一组后，批量导出只处理该组当前列表中已就绪的书籍；在微信读书调整分组后，可以点「刷新书籍」。
 - **进度和并发**在窗口中可查看。默认同时导出 3 本，可调整为 1–8 本。「停止排队」让正在导出的书继续完成，同时清空待处理队列。
 - **保存位置**默认是用户「下载」目录下的「微信读书导出」。Windows 使用底部的「更改」，Mac 使用底部文件夹菜单中的「更改导出位置」。已有文件留在原目录。
 - **查看文件**可在「已导出」列表逐本定位，也可从底部打开导出文件夹。用 [Thorium Reader](https://www.edrlab.org/software/thorium-reader/) 等 EPUB 阅读器导入文件。重新导出后，在阅读器中重新导入新文件即可查看更新。
@@ -108,6 +110,6 @@ cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-export
 [windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
 [windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
 [windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
-[mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.2
-[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.2/WeReadExporter-2.10.2-macOS-arm64.dmg
+[mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.4
+[mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.4/WeReadExporter-2.10.4-macOS-arm64.dmg
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

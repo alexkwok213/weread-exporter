@@ -21,6 +21,16 @@ struct LibraryTests {
         let match = LibraryQuery.books(model.books, filter: .all, search: "003 作者 3", sort: .title, failed: model.failedIDs)
         precondition(match.count == 1 && match[0].id == "fixture:3")
         precondition(LibraryQuery.books(model.books, filter: .exported, search: "003", sort: .title, failed: model.failedIDs).isEmpty)
+        var grouped = Array(model.books.prefix(5))
+        grouped[1].shelf_group = WeReadGroup(id: "account-a:group", name: "待阅")
+        grouped[2].shelf_group = WeReadGroup(id: "account-b:group", name: "待阅")
+        grouped[3].shelf_group = WeReadGroup(id: "account-a:group", name: "待阅")
+        let selected = LibraryQuery.books(grouped, filter: .all, search: "", sort: .title,
+                                          failed: [], groupID: "account-a:group")
+        precondition(selected.map(\.id) == ["fixture:2", "fixture:4"])
+        precondition(selected.filter { $0.ready && !$0.exported }.map(\.id) == ["fixture:4"])
+        precondition(LibraryQuery.books(grouped, filter: .all, search: "003", sort: .title,
+                                       failed: [], groupID: "account-a:group").isEmpty)
         var dated = Array(model.books.prefix(5))
         dated[0].cached_at = 40
         dated[1].exported_at = 20

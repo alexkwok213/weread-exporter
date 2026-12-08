@@ -62,10 +62,13 @@ cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-export
 "$cli" status
 "$cli" scan --query "书名或作者"
 "$cli" export --id '账号数字:书籍数字' --format markdown
+"$cli" export --id '账号数字:书籍数字' --format pdf
 "$cli" export --all --jobs 3 --format txt
 ```
 
-`status` 只读导出历史。用 `scan` 检查当前下载并获取书籍 ID，重复传 `--id` 可指定多本。导出格式为 `epub`、`markdown` 或 `txt`，默认 EPUB。stdout 输出一个 JSON 对象，批量结果中的 `path` 指向文件。退出码 `0` 表示成功，`1` 表示扫描或导出有错误，`2` 表示参数错误，`3` 表示正有另一端导出，`130` 表示用户中断。
+PDF 导出需要本机「应用程序」中的 Google Chrome，输出一个带配图、可搜索正文的文件。
+
+`status` 只读导出历史。用 `scan` 检查当前下载并获取书籍 ID，重复传 `--id` 可指定多本。导出格式为 `epub`、`markdown`、`txt` 或 `pdf`，默认 EPUB。stdout 输出一个 JSON 对象，批量结果中的 `path` 指向文件。退出码 `0` 表示成功，`1` 表示扫描或导出有错误，`2` 表示参数错误，`3` 表示正有另一端导出，`130` 表示用户中断。
 
 命令行和桌面版共用 `~/Library/Application Support/WeReadExporter/state.json`。指定 `--output` 可选本次导出的目录，指定 `--data` 可选包含 `Library` 和 `Documents` 的微信读书 Data 文件夹。未指定时使用桌面设置或应用默认位置。读取失败时，为运行命令的终端开启完全磁盘访问权限并重启终端。
 
@@ -79,7 +82,7 @@ cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-export
 python3 scripts/build.py --python-runtime /path/to/standalone/python
 ```
 
-产物为 `dist/微信读书导出助手.app`。脚本会编译 Swift、打包 Python 并校验临时签名，保留运行时许可证，且不会覆盖同名旧产物。重建或重新签名后，Mac 可能要求重新授权完全磁盘访问权限。
+本地构建位于 `dist/macos-build.noindex/微信读书导出助手.app`，Spotlight 会跳过该目录。安装时将应用替换到 `/Applications/微信读书导出助手.app`，可恢复的旧版副本请保存在 `.noindex` 目录或 ZIP 里。图标资源名包含文件内容摘要，更新图标时会随内容更新。脚本会编译 Swift、打包 Python 并校验临时签名，保留运行时许可证，且不会覆盖同名旧产物。重建或重新签名后，Mac 可能要求重新授权完全磁盘访问权限。
 
 ## 正式签名和公证 Mac 安装包
 

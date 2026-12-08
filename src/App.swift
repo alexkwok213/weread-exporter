@@ -1,6 +1,11 @@
 import SwiftUI
 import AppKit
 
+struct WeReadGroup: Decodable, Identifiable {
+    var id: String
+    var name: String
+}
+
 struct Book: Identifiable, Decodable {
     var id: String
     var title: String
@@ -12,6 +17,7 @@ struct Book: Identifiable, Decodable {
     var fingerprint: String
     var exported: Bool
     var epub: String
+    var shelf_group: WeReadGroup? = nil
     var source_cached: Bool? = nil
     var export_path: String? = nil
     var cached_at: Double? = nil
@@ -36,7 +42,7 @@ struct ExportResult: Decodable {
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case epub, markdown, txt
+    case epub, markdown, txt, pdf
     var id: String { rawValue }
     var label: String { self == .markdown ? "Markdown（含配图）" : rawValue.uppercased() }
 }
@@ -69,10 +75,11 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 }
 struct LibraryQuery {
     static func books(_ books: [Book], filter: LibraryFilter, search: String,
-                      sort: LibrarySort, failed: Set<String>) -> [Book] {
+                      sort: LibrarySort, failed: Set<String>, groupID: String? = nil) -> [Book] {
         let terms = search.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return books.filter { book in
-            filter.contains(book, failed: failed) && terms.allSatisfy {
+            (groupID == nil || book.shelf_group?.id == groupID)
+                && filter.contains(book, failed: failed) && terms.allSatisfy {
                 (book.title + " " + book.author).localizedStandardContains($0)
             }
         }.sorted { a, b in
@@ -478,14 +485,42 @@ final class ExportModel: ObservableObject {
     func showApp() { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
 }
 
+private enum ShelfSelection: Hashable {
+    case status(LibraryFilter)
+    case group(String)
+}
+
 struct ContentView: View {
     @ObservedObject var model: ExportModel
     @Binding var sort: LibrarySort
-    @State private var selectedFilter: LibraryFilter? = .all
+    @State private var selection: ShelfSelection = .status(.all)
     @State private var search = ""
     @State private var selectedBook: Book.ID?
 
-    private var filter: LibraryFilter { selectedFilter ?? .all }
+    private var filter: LibraryFilter {
+        if case .status(let filter) = selection { return filter }
+        return .all
+    }
+
+    private var groupID: String? {
+        if case .group(let id) = selection { return id }
+        return nil
+    }
+
+    private var groups: [WeReadGroup] {
+        Dictionary(grouping: model.books.compactMap(\.shelf_group), by: \.id)
+            .values.compactMap(\.first).sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+    }
+
+    private var shelfTitle: String {
+        if let groupID {
+            return groups.first { $0.id == groupID }?.name ?? "微信读书分组"
+        }
+        return filter == .all ? "全部书籍" : filter.rawValue
+    }
     private var working: Bool { model.busy || model.batchRunning }
 
     var body: some View {
@@ -499,7 +534,7 @@ struct ContentView: View {
         .searchable(text: $search, placement: .toolbar, prompt: "搜索书名或作者")
         .frame(minWidth: 820, minHeight: 510)
         .onAppear { model.start() }
-        .onChange(of: selectedFilter) { _ in selectedBook = nil }
+        .onChange(of: selection) { _ in selectedBook = nil }
         .onChange(of: search) { _ in selectedBook = nil }
         .onChange(of: sort) { _ in selectedBook = nil }
         .onChange(of: model.outputFormat) { _ in selectedBook = nil }
@@ -512,7 +547,10 @@ struct ContentView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $selectedFilter) {
+        // Losing a group on refresh must not widen a pending bulk export to the entire library.
+        List(selection: Binding<ShelfSelection?>(
+            get: { selection }, set: { if let value = $0 { selection = value } }
+        )) {
             Section("书库") {
                 ForEach(LibraryFilter.allCases) { category in
                     HStack(spacing: 10) {
@@ -523,7 +561,21 @@ struct ContentView: View {
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    .tag(category)
+                    .tag(ShelfSelection.status(category))
+                }
+            }
+            if !groups.isEmpty {
+                Section("微信读书分组") {
+                    ForEach(groups) { group in
+                        HStack(spacing: 10) {
+                            Label(group.name, systemImage: "folder")
+                            Spacer()
+                            Text(model.books.filter { $0.shelf_group?.id == group.id }.count.formatted())
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(ShelfSelection.group(group.id))
+                    }
                 }
             }
         }
@@ -569,12 +621,12 @@ struct ContentView: View {
     }
 
     private var shelf: some View {
-        let books = LibraryQuery.books(model.books, filter: filter, search: search, sort: sort, failed: model.failedIDs)
+        let books = LibraryQuery.books(model.books, filter: filter, search: search, sort: sort, failed: model.failedIDs, groupID: groupID)
         let candidates = books.filter { $0.ready && !$0.exported }
         return VStack(spacing: 0) {
             HStack(alignment: .lastTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(filter == .all ? "全部书籍" : filter.rawValue)
+                    Text(shelfTitle)
                         .font(.system(size: 29, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text(bookSummary(books.count))
@@ -587,7 +639,7 @@ struct ContentView: View {
                         .toggleStyle(.switch)
                         .controlSize(.small)
                         .fixedSize()
-                        .help("开启后自动导出新完成下载的书籍。")
+                        .help("开启后自动导出书库中新完成下载的书籍，适用于所有分组。")
                     if !model.lastChecked.isEmpty {
                         Text("上次检查 \(model.lastChecked)")
                             .font(.caption.monospacedDigit())
@@ -668,7 +720,7 @@ struct ContentView: View {
             .width(52)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
-        .id([filter.rawValue, search, sort.rawValue])
+        .id([filter.rawValue, groupID ?? "", search, sort.rawValue])
         .padding(.horizontal, 14)
     }
 
@@ -708,7 +760,7 @@ struct ContentView: View {
                 Button("打开权限设置") { model.settings() }
                 Button("显示此应用") { model.showApp() }
             } else if !model.failedIDs.isEmpty {
-                Button("查看失败") { selectedFilter = .failed; search = "" }
+                Button("查看失败") { selection = .status(.failed); search = "" }
             }
         }
         .controlSize(.small)
@@ -766,12 +818,13 @@ struct ContentView: View {
                 .labelsHidden()
                 .fixedSize()
                 .disabled(working)
-                .help("导出格式。Markdown 保留配图。")
+                .help("PDF 将配图嵌入单个文件，正文可搜索。")
 
                 Button {
                     model.exportBatch(candidates)
                 } label: {
-                    Label(candidates.isEmpty ? "导出当前列表" : "导出 \(candidates.count) 本", systemImage: "square.and.arrow.up")
+                    Label(candidates.isEmpty ? "导出当前列表" : "\(groupID == nil ? "导出" : "导出本组") \(candidates.count) 本",
+                          systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(candidates.isEmpty || working)
@@ -809,7 +862,7 @@ struct ContentView: View {
     }
 
     private func bookSummary(_ visibleCount: Int) -> String {
-        if filter == .all && search.isEmpty {
+        if groupID == nil && filter == .all && search.isEmpty {
             return "\(visibleCount.formatted()) 本书 · \(count(.exported).formatted()) 本已导出"
         }
         return "\(visibleCount.formatted()) 本书"

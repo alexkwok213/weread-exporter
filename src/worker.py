@@ -15,7 +15,8 @@ import time
 import urllib.parse
 from xml.etree.ElementTree import ParseError
 import export_core as core
-from text_export import FORMATS, existing_export
+from pdf_export import MAC_FORMATS
+from text_export import existing_export
 
 DATA = Path.home() / 'Library/Containers/com.tencent.weread/Data'
 SUPPORT = Path.home() / 'Library/Application Support/WeReadExporter'
@@ -92,13 +93,17 @@ def snapshot_query(account, data=None, book_ids=None):
                         where = ' where bookId in (' + ','.join('?' for _ in ids) + ')' if ids else ''
                         book_columns = {row[1] for row in db.execute('pragma table_info(WRBook)')}
                         cover = 'coverUrl' if 'coverUrl' in book_columns else 'NULL'
+                        archive_columns = {row[1] for row in db.execute('pragma table_info(WRArchive)')}
+                        has_groups = 'archive' in book_columns and {'archiveId', 'name'} <= archive_columns
+                        archive = 'archive' if has_groups else 'NULL'
                         books = db.execute('select bookId,title,author,isbn,publisher,chapterSize,format,'
-                                           + cover + ' from WRBook' + where, ids).fetchall()
+                                           + cover + ',' + archive + ' from WRBook' + where, ids).fetchall()
+                        groups = dict(db.execute('select archiveId,name from WRArchive')) if has_groups else {}
                         columns = {row[1] for row in db.execute('pragma table_info(WRChapter)')}
                         uid = 'chapterUid' if 'chapterUid' in columns else 'NULL'
                         chapters = db.execute('select bookId,chapterIdx,title,indentLevel,relativePath,relativePaths,'
                                               + uid + ' from WRChapter' + where + ' order by chapterIdx', ids).fetchall()
-                    return books, chapters
+                    return books, chapters, groups
             except (FileNotFoundError, sqlite3.DatabaseError):
                 if attempt == 2:
                     raise
@@ -132,7 +137,7 @@ def discover(identities=None, data=None, warnings=None):
         if not bookdirs:
             continue
         try:
-            books, allchapters = snapshot_query(account.name, data, bookdirs if identities is not None else None)
+            books, allchapters, groups = snapshot_query(account.name, data, bookdirs if identities is not None else None)
         except (ExportError, FileNotFoundError, sqlite3.DatabaseError):
             if warnings is None:
                 raise
@@ -159,6 +164,10 @@ def discover(identities=None, data=None, warnings=None):
             row=catalog.get(bid)
             title=row[1] if row else '书籍 '+bid
             item={'id':account.name+':'+bid,'book_id':bid,'account':account.name,'title':title,'author':row[2] or '' if row else '', 'root':str(account/'Books'),'ready':False,'status':'等待目录下载','downloaded':0,'expected':0,'fingerprint':''}
+            # WRBook.archive records membership even when WRArchive.bookIds is empty or stale.
+            group_name = groups.get(row[8]) if row else None
+            if isinstance(group_name, str) and group_name.strip():
+                item['shelf_group'] = {'id': account.name + ':' + str(row[8]), 'name': group_name}
             try:
                 if not row:raise ExportError('等待目录下载')
                 if row[6] not in ('epub','txt'):raise ExportError('暂不支持此书格式：'+str(row[6]))
@@ -298,7 +307,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('action',choices=['history','scan','export'])
     parser.add_argument('--id');parser.add_argument('--output',type=Path,default=DEFAULT_OUTPUT)
-    parser.add_argument('--format', choices=FORMATS, default='epub')
+    parser.add_argument('--format', choices=MAC_FORMATS, default='epub')
     parser.add_argument('--state',type=Path,default=SUPPORT/'state.json')
     parser.add_argument('--cache',type=Path,default=SUPPORT/'images')
     parser.add_argument('--seed',type=Path,default=Path(__file__).parent/'image_seed')

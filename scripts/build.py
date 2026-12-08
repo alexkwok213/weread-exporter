@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a local macOS app using an explicitly supplied standalone Python runtime."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import platform
@@ -23,7 +24,7 @@ info = json.loads(subprocess.check_output([str(python), '-I', '-c',
 stdlib = runtime / 'lib' / info['version']
 if not stdlib.is_dir():
     parser.error('Runtime is missing ' + str(stdlib))
-app = args.output.resolve() / '微信读书导出助手.app'
+app = args.output.resolve() / 'macos-build.noindex' / '微信读书导出助手.app'
 if app.exists():
     parser.error('Output app already exists; choose another --output directory')
 resources = app / 'Contents/Resources'
@@ -33,9 +34,12 @@ macos.mkdir(parents=True)
 subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target',
     platform.machine() + '-apple-macos13.0', str(ROOT / 'src/App.swift'),
     '-o', str(macos / 'WeReadExporter')], check=True)
-for name in ('worker.py', 'export_core.py', 'xhtml_compat.py', 'text_export.py', 'mac_cli.py'):
+for name in ('worker.py', 'export_core.py', 'xhtml_compat.py', 'text_export.py', 'pdf_export.py', 'mac_cli.py'):
     shutil.copy2(ROOT / 'src' / name, resources / name)
-shutil.copy2(ROOT / 'AppIcon.icns', resources / 'AppIcon.icns')
+shutil.copytree(ROOT / 'src/vendor', resources / 'vendor')
+icon = (ROOT / 'AppIcon.icns').read_bytes()
+icon_name = 'AppIcon-' + hashlib.sha256(icon).hexdigest()[:12] + '.icns'
+(resources / icon_name).write_bytes(icon)
 cli = resources / 'weread-exporter'
 cli.write_text(r'''#!/bin/sh
 set -eu
@@ -54,8 +58,8 @@ subprocess.run([str(bundled), '-I', '-B', '-c',
     cwd=app, check=True)
 info = {'CFBundleName': '微信读书导出助手', 'CFBundleDisplayName': '微信读书导出助手',
     'CFBundleExecutable': 'WeReadExporter', 'CFBundleIdentifier': 'io.github.alexkwok213.WeReadExporter',
-    'CFBundleVersion': '17', 'CFBundleShortVersionString': '2.10.2',
-    'CFBundleIconFile': 'AppIcon.icns', 'CFBundlePackageType': 'APPL',
+    'CFBundleVersion': '19', 'CFBundleShortVersionString': '2.10.4',
+    'CFBundleIconFile': icon_name, 'CFBundlePackageType': 'APPL',
     'LSMinimumSystemVersion': '13.0', 'NSHighResolutionCapable': True,
     'NSPrincipalClass': 'NSApplication',
     'NSDocumentsFolderUsageDescription': '读取您已下载的微信读书内容以导出电子书。',

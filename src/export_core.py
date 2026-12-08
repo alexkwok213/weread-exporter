@@ -18,7 +18,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-from text_export import FORMATS, write_text_book
+from pdf_export import MAC_FORMATS, render_pdf
+from text_export import write_text_book
 from xhtml_compat import parse_xhtml
 
 BOOKS = {}
@@ -159,8 +160,25 @@ def publish_lock(output):
         yield
 
 
+def publish_book(temporary, output, title, book_id, suffix):
+    with publish_lock(output):
+        safe_title = re.sub(r'[/:\\\x00-\x1f]', '_', title).strip(' .') or book_id
+        filename = output / (safe_title + suffix)
+        if filename.exists():
+            filename = output / (safe_title + '（' + book_id + '）' + suffix)
+        if filename.exists():
+            stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+            filename = output / (safe_title + '（' + book_id + '，' + stamp + '）' + suffix)
+            number = 2
+            while filename.exists():
+                filename = output / (safe_title + '（' + book_id + '，' + stamp + '-' + str(number) + '）' + suffix)
+                number += 1
+        temporary.replace(filename)
+    return filename
+
+
 def export_book(book_id, root, output, cache, fetch_missing=False, output_format='epub', *, metadata=None):
-    if output_format not in FORMATS:
+    if output_format not in MAC_FORMATS:
         raise ValueError('不支持的导出格式')
     if metadata is None:
         metadata = BOOKS[book_id]
@@ -237,7 +255,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
 
     if output_format == 'txt':
         return write_text()
-    if output_format == 'epub':
+    if output_format in ('epub', 'pdf'):
         for path in sorted(list((book / 'Styles').glob('*.css')) + list((book / 'css').glob('*.css'))
                            + list((book / 'wereadstyle').glob('*.css'))):
             plain = decode_file(read_source(path), account)
@@ -452,6 +470,22 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
             cover_node.set(cover_attribute, posixpath.relpath(cover_image, posixpath.dirname(cover_page) or '.'))
             resources[cover_page], media[cover_page] = xml(document), 'application/xhtml+xml'
 
+    if output_format == 'pdf':
+        paths = [urllib.parse.unquote(path.split('#', 1)[0]) for path in expected]
+        if inserted_cover:
+            paths.insert(0, inserted_cover)
+        paths.insert(1 if paths[0] == cover_page else 0, 'nav.xhtml')
+        output.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='.weread-pdf-', dir=output) as folder:
+            pdf = render_pdf(Path(folder), metadata['title'], paths, resources, media)
+            if any(hashlib.sha256(path.read_bytes()).hexdigest() != digest for path, digest in hashes.items()):
+                raise ValueError('A source file changed during export')
+            filename = publish_book(pdf, output, metadata['title'], book_id, '.pdf')
+        return {'book_id': book_id, 'title': metadata['title'], 'author': metadata['author'],
+                'epub': '', 'export_path': str(filename.resolve()), 'cached_xhtml_files': len(docs),
+                'toc_entries': len(metadata['chapters']),
+                'warning': '部分页面缺少背景图，已保留正文和可用配图。' if missing_page_backgrounds else ''}
+
     package = ET.Element('{' + OPF + '}package', {'version': '3.0', 'unique-identifier': 'book-id'})
     md = ET.SubElement(package, '{' + OPF + '}metadata')
     ET.SubElement(md, '{' + DC + '}identifier', {'id': 'book-id'}).text = uid
@@ -519,19 +553,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
                         raise ValueError('Missing stylesheet resource: ' + target)
     if any(hashlib.sha256(p.read_bytes()).hexdigest() != digest for p, digest in hashes.items()):
         raise ValueError('A source file changed during export')
-    with publish_lock(output):
-        safe_title = re.sub(r'[/:\\\x00-\x1f]', '_', metadata['title']).strip(' .') or book_id
-        filename = output / (safe_title + '.epub')
-        if filename.exists():
-            filename = output / (safe_title + '（' + book_id + '）.epub')
-        if filename.exists():
-            stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
-            filename = output / (safe_title + '（' + book_id + '，' + stamp + '）.epub')
-            number = 2
-            while filename.exists():
-                filename = output / (safe_title + '（' + book_id + '，' + stamp + '-' + str(number) + '）.epub')
-                number += 1
-        temporary.replace(filename)
+    filename = publish_book(temporary, output, metadata['title'], book_id, '.epub')
     body_characters = 0
     for doc in docs.values():
         for node in doc.iter():

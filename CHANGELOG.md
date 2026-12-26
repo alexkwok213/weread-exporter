@@ -4,6 +4,16 @@
 
 ## [未发布]
 
+## [2.10.5] - 2026-12-26
+
+- Mac 版导出 PDF 时，独立的单图封面按原图比例铺满首页，目录另起一页，后续页面保持 A4。
+- Mac 版导出 EPUB 时，单图封面在阅读器中等比居中，保留带文字的封面原有排版。
+
+## [2.10.4] - 2026-12-08
+
+- Mac 桌面版和命令行支持通过 Google Chrome 导出带配图、可搜索的 PDF，支持分段处理超长书籍。
+- Mac 书库支持按微信读书分组浏览和批量导出。
+
 ## [2.10.2] - 2026-12-06
 
 - 「自动导出」回到 macOS 书库主界面，首次使用默认关闭。
@@ -105,7 +115,9 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.2...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.5...main
+[2.10.5]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.5
+[2.10.4]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.4
 [2.10.2]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.2
 [2.10.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.1
 [2.9.1]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1

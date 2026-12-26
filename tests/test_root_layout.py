@@ -23,7 +23,10 @@ class RootLayoutTest(unittest.TestCase):
     def test_translation_styles_are_packaged_and_tracked(self):
         self.check_export('Text/coverpage.html', 'wereadstyle/wrtranslation.css')
 
-    def check_export(self, chapter_path, style_path):
+    def test_cover_with_text_keeps_original_layout(self):
+        self.check_export('cover.xhtml', 'css/style.css', '<p>Title and author</p>')
+
+    def check_export(self, chapter_path, style_path, caption=''):
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             data = tmp / 'Data'
@@ -36,7 +39,7 @@ class RootLayoutTest(unittest.TestCase):
             url = 'https://res.weread.qq.com/wrepub/test_cover.jpg'
             (image_cache / hashlib.md5(url.encode()).hexdigest()).write_bytes(PNG)
             css_href = '../' + style_path if chapter_path.startswith('Text/') else style_path
-            cover = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title><link href="' + css_href + '" rel="stylesheet"/></head><body><img src="' + url + '"/></body></html>'
+            cover = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title><link href="' + css_href + '" rel="stylesheet"/></head><body><img src="' + url + '"/>' + caption + '</body></html>'
             (book / chapter_path).write_text(cover)
             style = book / style_path
             style.write_text('body {color:black}')
@@ -56,6 +59,12 @@ class RootLayoutTest(unittest.TestCase):
             with zipfile.ZipFile(result['epub']) as archive:
                 self.assertEqual(archive.read('OEBPS/' + style_path), b'body {color:blue}')
                 doc = ET.fromstring(archive.read('OEBPS/' + chapter_path))
+                layout = doc.find('.//{*}style')
+                if caption:
+                    self.assertIsNone(layout)
+                    self.assertEqual(doc.find('.//{*}p').text, 'Title and author')
+                else:
+                    self.assertIn('object-fit: contain', layout.text)
                 src = doc.find('.//{' + worker.core.XHTML + '}img').get('src')
                 image_path = 'Images/' + src.rsplit('/', 1)[-1]
                 self.assertEqual(archive.read('OEBPS/' + image_path), PNG)

@@ -477,7 +477,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
         paths.insert(1 if paths[0] == cover_page else 0, 'nav.xhtml')
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='.weread-pdf-', dir=output) as folder:
-            pdf = render_pdf(Path(folder), metadata['title'], paths, resources, media)
+            pdf = render_pdf(Path(folder), metadata['title'], paths, resources, media, cover_page=cover_page)
             if any(hashlib.sha256(path.read_bytes()).hexdigest() != digest for path, digest in hashes.items()):
                 raise ValueError('A source file changed during export')
             filename = publish_book(pdf, output, metadata['title'], book_id, '.pdf')
@@ -485,6 +485,21 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
                 'epub': '', 'export_path': str(filename.resolve()), 'cached_xhtml_files': len(docs),
                 'toc_entries': len(metadata['chapters']),
                 'warning': '部分页面缺少背景图，已保留正文和可用配图。' if missing_page_backgrounds else ''}
+
+    if cover_image:
+        page = ET.fromstring(resources[cover_page])
+        head, body = page.find('{*}head'), page.find('{*}body')
+        if (head is not None and body is not None and not ''.join(body.itertext()).strip()
+                and len(body.findall('.//{*}img')) + len(body.findall('.//{*}image')) == 1):
+            ET.SubElement(head, '{' + XHTML + '}style', {'type': 'text/css'}).text = '''
+html, body { height: 100%; margin: 0; padding: 0; }
+body * { margin: 0; padding: 0; line-height: 0; }
+body img, body svg {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    max-width: 100% !important; max-height: 100% !important; object-fit: contain;
+}
+'''
+            resources[cover_page] = xml(page)
 
     package = ET.Element('{' + OPF + '}package', {'version': '3.0', 'unique-identifier': 'book-id'})
     md = ET.SubElement(package, '{' + OPF + '}metadata')

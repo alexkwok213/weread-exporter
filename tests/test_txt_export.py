@@ -52,6 +52,14 @@ class TxtExportTest(unittest.TestCase):
         self.assertEqual((self.book / '7_10_o').read_bytes(), self.texts[0].encode())
         self.assertTrue(self.export()['skipped'])
 
+    def test_generated_cover_has_its_own_layout(self):
+        with patch.object(worker.core, 'catalogue_cover', return_value=(b'cover', 'image/jpeg', '.jpg')):
+            result = self.export()['result']
+        with zipfile.ZipFile(result['epub']) as archive:
+            cover = ET.fromstring(archive.read('OEBPS/weread_exporter/cover.xhtml'))
+            self.assertIn('object-fit: contain', cover.find('.//{*}style').text)
+            self.assertEqual(cover.find('.//{*}img').get('src'), 'cover.jpg')
+
     def test_text_formats_reuse_catalog_order_and_have_independent_history(self):
         output, state = self.root / 'output', self.root / 'state.json'
         old = self.export()['result']['epub']

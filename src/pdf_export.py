@@ -32,6 +32,9 @@ body { margin: 0; color: #171717; font: 11pt/1.65 "PingFang SC", sans-serif; }
 p { margin: .45em 0; orphans: 3; widows: 3; }
 h1,h2,h3,h4,h5,h6 { line-height: 1.35; break-after: avoid; }
 img { display: block; max-width: 100%; max-height: 175mm; width: auto; height: auto; margin: .7em auto; }
+.cover { page: cover; break-after: page; }
+.cover * { margin: 0; break-after: auto; }
+.cover img { width: 100%; max-height: none; }
 p:has(img), figure, tr { break-inside: avoid; }
 pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 table { border-collapse: collapse; max-width: 100%; }
@@ -44,7 +47,7 @@ a { color: inherit; }
 sys.path.insert(0, str(PYPDF_WHEEL))
 
 
-def render_pdf(folder, title, paths, resources, media):
+def render_pdf(folder, title, paths, resources, media, *, cover_page=None):
     chrome = next((base / CHROME for base in (Path('/'), Path.home()) if (base / CHROME).is_file()), None)
     if chrome is None:
         raise RuntimeError('PDF 导出需要 Google Chrome，请先将它安装到「应用程序」。')
@@ -127,6 +130,9 @@ def render_pdf(folder, title, paths, resources, media):
                     ET.SubElement(section, 'img', {'src': source, 'alt': ''})
         for node in body:
             append(section, node, path)
+        if (path == paths[0] == cover_page and len(section.findall('.//img')) == 1
+                and not ''.join(section.itertext()).strip()):
+            section.set('class', 'cover')
 
     header = (
         '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -226,6 +232,16 @@ def print_pdf(chrome, document, pdf):
                 raise RuntimeError('Chrome 无法打开待打印的书籍。')
             while loader not in loaded:
                 receive()
+            # Match the first sheet to the loaded image without cropping its artwork.
+            command('Runtime.evaluate', expression="""
+                const cover = document.querySelector('.cover img');
+                if (cover && cover.naturalWidth) {
+                    const width = 794; // A4 width at 96 dpi, rounded to avoid fractional page overflow.
+                    const height = Math.round(width * cover.naturalHeight / cover.naturalWidth);
+                    cover.style.height = `${height}px`;
+                    document.styleSheets[0].insertRule(`@page cover { size: ${width}px ${height}px; margin: 0; }`);
+                }
+            """)
             stream = command('Page.printToPDF', transferMode='ReturnAsStream', preferCSSPageSize=True,
                              displayHeaderFooter=False, generateTaggedPDF=False, printBackground=True)['stream']
             with pdf.open('wb') as output:

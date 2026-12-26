@@ -18,6 +18,23 @@ class PDFExportTest(unittest.TestCase):
                               {'chapter.xhtml': chapter, 'image.png': b'image bytes'},
                               {'image.png': 'image/png'})
 
+    @unittest.skipUnless(Path('/Applications/Google Chrome.app').exists(), 'requires Chrome')
+    def test_cover_fills_its_own_page_before_contents(self):
+        from pypdf import PdfReader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = render_pdf(Path(tmp), 'Test', ['cover.xhtml', 'nav.xhtml'], {
+                'cover.xhtml': b'<html><body><p><img src="cover.svg"/></p></body></html>',
+                'cover.svg': b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500">'
+                             b'<rect width="300" height="500"/></svg>',
+                'nav.xhtml': b'<html><body><h1>Contents</h1></body></html>',
+            }, {'cover.svg': 'image/svg+xml'}, cover_page='cover.xhtml')
+            cover, contents = PdfReader(pdf).pages
+            self.assertAlmostEqual(float(cover.mediabox.width / cover.mediabox.height), 0.6, places=2)
+            self.assertEqual(cover.extract_text(), '')
+            self.assertIn('Contents', contents.extract_text())
+            self.assertAlmostEqual(float(contents.mediabox.height), 842, delta=1)
+
     def test_repeated_images_share_a_local_file(self):
         def print_pdf(chrome, document, pdf):
             html = document.read_text()

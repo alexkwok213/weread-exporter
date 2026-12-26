@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [2.9.3] - 2026-12-26
+
+- Windows 版新增 PDF 导出。在窗口底部选择「导出格式 → PDF」，或在命令行使用 `--format pdf`。单本、批量和自动导出共用所选格式，各格式的历史记录独立保存。
+- 单图封面独占第一页，目录从第二页开始。正文使用 A4 页面，保留配图，文字可选中、复制和搜索。超长书分段排版后合并，跨段目录链接可能无法跳转。
+- 在本机调用 Microsoft Edge 或 Google Chrome 生成 PDF，优先使用 Edge。其他导出格式无需安装浏览器。
+
 ## [2.9.2] - 2026-12-26
 
 - 修复部分 EPUB 横屏阅读时封面前出现空白页、翻页后仍停在封面的问题。
@@ -121,7 +127,8 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.2...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.3...main
+[2.9.3]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.3
 [2.9.2]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.2
 [2.10.5]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.5
 [2.10.4]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.4

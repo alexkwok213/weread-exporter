@@ -201,8 +201,9 @@ def print_windows_pdf(document, pdf):
                                 f'--user-data-dir={profile}', '--no-pdf-header-footer', f'--print-to-pdf={pdf}',
                                 document.as_uri()], timeout=300, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if pdf.is_file() and pdf.stat().st_size:
-                    return
+                with pdf.open('rb') as handle:
+                    if handle.read(5) == b'%PDF-':
+                        return
             except (OSError, subprocess.CalledProcessError):
                 pass
             pdf.unlink(missing_ok=True)

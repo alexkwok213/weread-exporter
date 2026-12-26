@@ -60,6 +60,22 @@ class ExportTest(unittest.TestCase):
             item = opf.find(".//{*}item[@href='Text/1.html']")
             self.assertEqual(item.get('media-type'), 'application/xhtml+xml')
 
+    def test_pdf_retries_chrome_when_edge_cannot_print(self):
+        import pdf_export
+        browsers = []
+        pdf = self.output / 'book.pdf'
+
+        def print_book(args, **kwargs):
+            browsers.append(Path(args[0]).name)
+            pdf.write_bytes(b'incomplete' if len(browsers) == 1 else b'%PDF-')
+
+        with patch.object(Path, 'is_file', return_value=True), \
+                patch.dict('os.environ', {'ProgramFiles(x86)': str(self.output), 'ProgramFiles': '', 'LOCALAPPDATA': ''}), \
+                patch.object(pdf_export.subprocess, 'run', side_effect=print_book):
+            pdf_export.print_windows_pdf(self.output / 'book.html', pdf)
+        self.assertEqual(browsers, ['msedge.exe', 'chrome.exe'])
+        self.assertEqual(pdf.read_bytes(), b'%PDF-')
+
     def test_missing_browser_does_not_publish_pdf(self):
         with patch.object(w, 'read', return_value=b'<html><body>Text</body></html>'), \
                 patch.dict('os.environ', {'ProgramFiles(x86)': '', 'ProgramFiles': '', 'LOCALAPPDATA': ''}):

@@ -98,6 +98,7 @@ class WebViewLibraryTest(unittest.TestCase):
             self.addCleanup(restored.close)
             view = LibraryView(restored).snapshot()
             self.assertEqual(view['format'], 'markdown')
+            self.assertIn('pdf', view['formats'])
             self.assertEqual([row['id'] for row in view['books']], [books[0].id])
             self.assertEqual([file.stem for file in folder.rglob('*.md')], [books[0].title])
 

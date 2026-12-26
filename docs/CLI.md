@@ -16,7 +16,7 @@ CLI 用来扫描和导出电脑上已经下载的微信读书书籍，支持 Win
 ### 已有 uv 和 Git 的开发／AI 环境
 
 ```powershell
-uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.9.2"
+uv tool install --python 3.12 "git+https://github.com/alexkwok213/weread-exporter.git@v2.9.3"
 weread-exporter --help
 ```
 
@@ -79,7 +79,7 @@ ZIP 用户把 `$cli` 换成解压后的程序完整路径。uv 用户直接运�
 & $cli export --all --output "D:\Books"
 ```
 
-Windows v2.9.0 支持 `--format epub`、`--format markdown` 和 `--format txt`，默认导出 EPUB。例如 `& $cli export --id "12345678:100001" --format markdown`。查询相应格式的导出记录时，可在 `status` 或 `scan` 上使用相同选项。JSON 的 `output_format` 表示所选格式，成功或跳过时的 `path` 是输出文件路径。既有 `epub` 字段继续为 EPUB 提供路径。
+Windows v2.9.3 支持 `--format epub`、`--format pdf`、`--format markdown` 和 `--format txt`，默认导出 EPUB。例如 `& $cli export --id "12345678:100001" --format pdf`。PDF 导出优先使用本机的 Microsoft Edge，也支持 Google Chrome。查询相应格式的导出记录时，可在 `status` 或 `scan` 上使用相同选项。JSON 的 `output_format` 表示所选格式，成功或跳过时的 `path` 是输出文件路径。既有 `epub` 字段继续为 EPUB 提供路径。
 
 必须明确指定 `--id` 或 `--all`。并发数量 `--jobs` 为 1–8，默认 3。CLI 只导出已就绪的书，单本失败后继续处理其他书。
 

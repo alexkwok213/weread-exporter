@@ -15,4 +15,4 @@
 
 Windows 版读取应用宝电脑版内微信读书的离线下载。安装和导出步骤见 [README](https://github.com/alexkwok213/weread-exporter/blob/{{tag}}/README.md)。AI 和脚本调用见 [CLI 指南](https://github.com/alexkwok213/weread-exporter/blob/{{tag}}/docs/CLI.md)。
 
-Mac 版单独发布，DMG 见 [macOS 发布页](https://github.com/alexkwok213/weread-exporter/releases/tag/v2.5.2)。
+Mac 版单独发布，DMG 见 [macOS 发布页](https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.5)。

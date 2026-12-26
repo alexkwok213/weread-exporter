@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [2.9.2] - 2026-12-26
+
+- 修复部分 EPUB 横屏阅读时封面前出现空白页、翻页后仍停在封面的问题。
+- 原书的单图封面和助手自动补充的封面都会随阅读窗口等比缩放、居中显示。屏幕与封面比例不同时可能留白，带文字的封面保留原有排版。
+- 已导出的文件保持原样。如需应用新排版，可以换一个目录重新导出。
+
 ## [2.10.5] - 2026-12-26
 
 - Mac 版导出 PDF 时，独立的单图封面按原图比例铺满首页，目录另起一页，后续页面保持 A4。
@@ -115,7 +121,8 @@ Windows 桌面版改用 WebView2 渲染书库，沿用现有的侧栏、菜单�
 - 微信读书移除原缓存后，仍可从历史记录定位到已有 EPUB。改善本地配图与缺失装饰图片的兼容性。
 - 提供中文使用演示，涵盖下载书籍、导出和在访达中找到 EPUB。
 
-[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.10.5...main
+[未发布]: https://github.com/alexkwok213/weread-exporter/compare/v2.9.2...main
+[2.9.2]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.2
 [2.10.5]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.5
 [2.10.4]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.4
 [2.10.2]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.2

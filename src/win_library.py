@@ -28,7 +28,7 @@ from text_export import FORMATS, write_text_book
 from win_cache import cache_candidates, default_installations, registered_installations
 from win_crypto import decode_package
 from win_state import save_state
-from xhtml_compat import parse_xhtml
+from xhtml_compat import EPUB_COVER_STYLE, parse_xhtml
 
 DATABASES = '/data/com.tencent.weread/databases'
 COVER_PAGES = ('cover.xhtml', 'cover.html', 'coverpage.html', 'coverpage.xhtml',
@@ -431,19 +431,42 @@ def add_cover(result, book, pages):
         if existing:
             page, dom, image, attr, _ = existing
             image.set(attr, posixpath.relpath(name, posixpath.dirname(page.file_name) or '.'))
-            page.content = etree.tostring(dom, encoding='utf-8', xml_declaration=True)
         else:
-            page = epub.EpubCoverHtml(uid='weread-cover-page', file_name='_weread/cover.xhtml',
-                                      image_name='cover' + extension, title='封面')
+            dom = etree.fromstring(
+                b'<html xmlns="http://www.w3.org/1999/xhtml"><body><img/></body></html>')
+            image = dom.find('.//{*}img')
+            image.set('src', 'cover' + extension)
+            image.set('alt', '封面')
+            page = Chapter(uid='weread-cover-page', file_name='_weread/cover.xhtml', title='封面')
             result.add_item(page)
             result.spine.insert(0, page)
         result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
     elif existing:
-        page, _, _, _, item = existing
+        page, dom, _, _, item = existing
         if item is not None and item.media_type.startswith('image/'):
             item.properties = ['cover-image']
             result.add_metadata(None, 'meta', '', {'name': 'cover', 'content': item.id})
             result.guide.append({'type': 'cover', 'title': '封面', 'item': page})
+    else:
+        return
+
+    body = dom.find('{*}body')
+    if (body is not None and not ''.join(body.itertext()).strip()
+            and len(body.findall('.//{*}img')) + len(body.findall('.//{*}image')) == 1):
+        namespace = etree.QName(dom).namespace
+        prefix = '{' + namespace + '}' if namespace else ''
+        # EPUB.js counts a bare, absolutely positioned image as an extra column.
+        for child in body.findall('{*}img') + body.findall('{*}svg'):
+            wrapper = etree.Element(prefix + 'div')
+            body.replace(child, wrapper)
+            wrapper.append(child)
+        head = dom.find('{*}head')
+        if head is None:
+            head = etree.Element(prefix + 'head')
+            dom.insert(0, head)
+            etree.SubElement(head, prefix + 'title').text = '封面'
+        etree.SubElement(head, prefix + 'style', type='text/css').text = EPUB_COVER_STYLE
+    page.content = etree.tostring(dom, encoding='utf-8', xml_declaration=True)
 
 
 def read_documents(book, source):

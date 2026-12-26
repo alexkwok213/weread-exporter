@@ -15,12 +15,12 @@
 
 | 平台 | 安装包 | 使用要求 |
 | --- | --- | --- |
-| **Windows 10／11 x64** | [安装版（EXE，推荐）][windows-setup] · [免安装版（ZIP）][windows-portable] | 应用宝电脑版内安装的微信读书 |
+| **Windows 10／11 x64** | [安装版（EXE，v2.9.2）][windows-setup] · [免安装版（ZIP）][windows-portable] | 应用宝电脑版内安装的微信读书 |
 | **macOS 13+，Apple Silicon（M 系列）** | [安装版（DMG，v2.10.5）][mac-download] | Mac 版微信读书及完全磁盘访问权限 |
 
 安装包自带运行环境，下载公开附件无需登录 GitHub。Windows 另有[独立 CLI ZIP][windows-cli]。逐版更新说明、下载附件和校验信息见 [GitHub Releases][releases]，其中 `Source code` 压缩包供源码构建使用。
 
-Windows 最新版 [v2.9.1][windows-release] 修复快速横向或纵向拉大窗口时的闪白。新露出的区域会先显示顶栏、侧栏或书库对应的底色，再接上 WebView2 的下一帧。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
+Windows 最新版 [v2.9.2][windows-release] 修复了部分 EPUB 横屏打开时封面前出现空白页的问题。原书单图封面和助手补充的封面都会等比居中显示。Windows 缺少 WebView2 运行时时，助手会打开兼容界面。
 
 Mac 最新版 [v2.10.5][mac-release] 改进了单图封面的排版。PDF 封面独占第一页，目录从第二页开始。EPUB 封面在阅读器中等比居中显示。
 
@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/086f5e96-04a0-4063-ba92-38f88f89d987
 - **导出格式**可在窗口底部选择 EPUB、Markdown 或 TXT。macOS 另可选择 PDF。单本、批量和自动导出均使用所选格式，书籍状态和记录按格式分别查看。
 - **Markdown 与 TXT**直接从本机下载的章节生成。Markdown 每本书使用一个目录，保留书名、作者、章节、图注和配图，移动时请保留同目录下的 `images`。TXT 是单个 UTF-8 文件，保留文字与章节顺序。
 - **PDF（macOS）**将正文和配图放进一个文件，正文可选中和搜索。此格式调用本机安装在「应用程序」里的 Google Chrome 生成，通常比 EPUB 大。
-- **封面（macOS）** 对于独立的单图封面，PDF 首页按原图比例排版，后续页面仍为 A4。EPUB 会尽量完整显示封面，屏幕比例与原图不同时可能留白。已有文件保持原样，如需新版排版，可换一个导出目录重新导出。
+- **封面**　Windows 和 Mac 导出的 EPUB 会将独立的单图封面等比居中，屏幕比例与原图不同时可能留白。Mac 版导出的 PDF 首页按封面原图比例排版，后续页面仍为 A4。已有文件保持原样，如需新版排版，可换一个导出目录重新导出。
 - **自动导出**。Mac 版 在书库主界面提供开关，首次使用时关闭。开启后，新下载完成且缓存稳定的书籍会自动入队，切换格式时只刷新该格式的导出记录。Windows 默认开启自动导出。
 - **手动导出**可进入「待导出」，按书名或作者搜索。用书籍行的导出按钮处理单本，或用批量导出按钮处理筛选结果中已就绪且尚未导出的书。
 - **微信读书分组（macOS）**。左侧显示本机已下载书籍所属的微信读书书架分组。选中一组后，批量导出只处理该组当前列表中已就绪的书籍；在微信读书调整分组后，可以点「刷新书籍」。
@@ -109,10 +109,10 @@ cli="/Applications/微信读书导出助手.app/Contents/Resources/weread-export
 历史版本与未发布改动见[更新日志](CHANGELOG.md)。源码运行、测试和发布流程见[开发说明](docs/DEVELOPMENT.md)。项目代码采用 [MIT License](LICENSE)。
 
 [releases]: https://github.com/alexkwok213/weread-exporter/releases
-[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.1
-[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Setup.exe
-[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-Portable.zip
-[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.1/WeReadExporter-Windows-x64-CLI.zip
+[windows-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.9.2
+[windows-setup]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.2/WeReadExporter-Windows-x64-Setup.exe
+[windows-portable]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.2/WeReadExporter-Windows-x64-Portable.zip
+[windows-cli]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.9.2/WeReadExporter-Windows-x64-CLI.zip
 [mac-release]: https://github.com/alexkwok213/weread-exporter/releases/tag/v2.10.5
 [mac-download]: https://github.com/alexkwok213/weread-exporter/releases/download/v2.10.5/WeReadExporter-2.10.5-macOS-arm64.dmg
 [issues]: https://github.com/alexkwok213/weread-exporter/issues

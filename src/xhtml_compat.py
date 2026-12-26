@@ -4,6 +4,16 @@ from html.entities import name2codepoint
 import re
 import xml.etree.ElementTree as ET
 
+EPUB_COVER_STYLE = '''
+html, body { height: 100%; margin: 0; padding: 0; }
+body * { margin: 0; padding: 0; line-height: 0; }
+body img, body svg {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    max-width: 100% !important; max-height: 100% !important; object-fit: contain;
+}
+'''
+
+
 def parse_xhtml(blob):
     """Normalize named entities, repeated data attributes and orphan end tags."""
     text = blob.decode('utf-8')

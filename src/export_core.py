@@ -20,7 +20,7 @@ import zipfile
 
 from pdf_export import MAC_FORMATS, render_pdf
 from text_export import write_text_book
-from xhtml_compat import parse_xhtml
+from xhtml_compat import EPUB_COVER_STYLE, parse_xhtml
 
 BOOKS = {}
 XHTML = 'http://www.w3.org/1999/xhtml'
@@ -491,14 +491,7 @@ def export_book(book_id, root, output, cache, fetch_missing=False, output_format
         head, body = page.find('{*}head'), page.find('{*}body')
         if (head is not None and body is not None and not ''.join(body.itertext()).strip()
                 and len(body.findall('.//{*}img')) + len(body.findall('.//{*}image')) == 1):
-            ET.SubElement(head, '{' + XHTML + '}style', {'type': 'text/css'}).text = '''
-html, body { height: 100%; margin: 0; padding: 0; }
-body * { margin: 0; padding: 0; line-height: 0; }
-body img, body svg {
-    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-    max-width: 100% !important; max-height: 100% !important; object-fit: contain;
-}
-'''
+            ET.SubElement(head, '{' + XHTML + '}style', {'type': 'text/css'}).text = EPUB_COVER_STYLE
             resources[cover_page] = xml(page)
 
     package = ET.Element('{' + OPF + '}package', {'version': '3.0', 'unique-identifier': 'book-id'})

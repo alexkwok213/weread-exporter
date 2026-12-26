@@ -376,6 +376,9 @@ class ExportTest(unittest.TestCase):
             covers = [i for i in opf.findall('.//{*}item') if 'cover-image' in i.get('properties', '').split()]
             self.assertEqual(len(covers), 1)
             self.assertEqual(covers[0].get('href'), 'Images/cover.png')
+            page = ET.fromstring(z.read('EPUB/Text/cover.xhtml'))
+            self.assertIn('object-fit: contain', page.find('.//{*}style').text)
+            self.assertIsNotNone(page.find('{*}body/{*}div/{*}img'))
             self.assertEqual(opf.find('.//{*}meta[@name="cover"]').get('content'), covers[0].get('id'))
             self.assertEqual(opf.find('.//{*}reference[@type="cover"]').get('href'), 'Text/cover.xhtml')
             self.assertEqual(len(opf.findall('.//{*}itemref')), 2)
@@ -394,7 +397,20 @@ class ExportTest(unittest.TestCase):
             self.assertEqual(len(opf.findall('.//{*}itemref')), 2)
             page = ET.fromstring(z.read('EPUB/_weread/cover.xhtml'))
             self.assertEqual(page.find('.//{*}img').get('src'), 'cover.png')
+            self.assertIn('object-fit: contain', page.find('.//{*}style').text)
+            self.assertIsNotNone(page.find('{*}body/{*}div/{*}img'))
+            self.assertNotEqual(opf.find('.//{*}itemref').get('linear'), 'no')
             self.assertIn('完整正文', z.read('EPUB/Text/1.html.xhtml').decode())
+
+    def test_cover_with_caption_keeps_its_layout(self):
+        self.book.chapters = [('Cover', ['cover.xhtml'])]
+        cover = b'<html><body><img src="image.png"/><p>Author</p></body></html>'
+        with patch.object(w, 'read', side_effect=lambda _, path: PNG if path.endswith('.png') else cover):
+            path = w.export(self.book, self.output)
+        with ZipFile(path) as z:
+            page = ET.fromstring(z.read('EPUB/cover.xhtml'))
+            self.assertIsNone(page.find('.//{*}style'))
+            self.assertEqual(page.find('.//{*}p').text, 'Author')
 
     def test_catalogue_cover_replaces_a_placeholder_in_the_original_cover_page(self):
         self.book.cover = 'https://example.com/real-cover.png'

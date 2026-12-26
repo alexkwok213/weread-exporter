@@ -48,6 +48,7 @@ def main():
 
         code, status = cli('status')
         assert code == 0 and status['ok'] and not status['busy']
+        assert cli('status', '--format', 'pdf')[1]['output_format'] == 'pdf'
         code, usage = cli('export')
         assert code == 2 and usage['kind'] == 'usage'
         with ZipFile(args.installer.parent / 'WeReadExporter-Windows-x64-CLI.zip') as archive:
@@ -56,6 +57,7 @@ def main():
             archive.extractall(root / 'cli-only')
         code, standalone = cli('status', binary=root / 'cli-only/WeReadCLI/weread-exporter.exe')
         assert code == 0 and standalone['ok'], 'CLI-only ZIP must work without the desktop executable'
+        assert cli('status', '--format', 'pdf', binary=root / 'cli-only/WeReadCLI/weread-exporter.exe')[1]['ok']
         process = subprocess.Popen([str(app / 'WeReadWindows.exe')], env=environment, cwd=app)
         try:
             time.sleep(4)

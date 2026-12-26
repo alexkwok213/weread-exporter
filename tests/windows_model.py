@@ -205,6 +205,28 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(len(self.exported), 3)
         self.assertIn('已停止排队', self.model.message)
 
+    def test_pdf_auto_batch_and_format_switch(self):
+        self.books = [fixture(2), fixture(4)]
+
+        def export(book, output, output_format):
+            path = output / (book.title + '.' + output_format)
+            path.write_bytes(b'%PDF-')
+            return path
+
+        self.model.exporter = export
+        self.model.auto = True
+        self.model.set_format('pdf')
+        self.drain()
+        self.assertFalse(any(b.exported for b in self.model.books))
+        self.model.refresh()
+        self.drain()
+        self.assertEqual(self.model.completed, 2)
+        self.assertTrue(all(b.output_file.endswith('.pdf') for b in self.model.books))
+        self.model.set_format('epub')
+        self.drain()
+        self.assertTrue(self.books[0].output_file.endswith('.epub'))
+        self.assertFalse(self.books[1].exported)
+
     def test_auto_waits_for_stable_cache_and_obeys_retry_cooldown(self):
         self.model.previous.clear()
         self.model.auto = True

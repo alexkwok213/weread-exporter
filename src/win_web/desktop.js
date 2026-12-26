@@ -6,7 +6,7 @@ const search = $("#search");
 const table = $("#table");
 const rows = $("#rows");
 const dialog = $("#dialog");
-const formatLabel = { epub: "EPUB", markdown: "Markdown", txt: "TXT" };
+const formatLabel = { epub: "EPUB", markdown: "Markdown", txt: "TXT", pdf: "PDF" };
 const labelFor = category => category === "全部" ? "全部书籍" : category;
 const actionButton = action => $(`[data-action="${action}"]`);
 const menuButton = name => $(`[data-menu="${name}"]`);

@@ -1,5 +1,7 @@
 """Render a local, searchable PDF from the book's prepared chapters and images."""
 from base64 import b64decode
+from secrets import token_urlsafe
+from tempfile import TemporaryDirectory
 from html import escape
 import json
 from mimetypes import guess_extension
@@ -16,7 +18,7 @@ from xml.etree import ElementTree as ET
 
 from text_export import FORMATS, tag
 
-MAC_FORMATS = (*FORMATS, 'pdf')
+MAC_FORMATS = FORMATS
 CHROME = 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 PDF_SPLIT_BYTES = 32 * 1024 * 1024
 PDF_PART_SECTIONS = 400
@@ -28,7 +30,7 @@ SKIP = {'script', 'style', 'iframe', 'object', 'embed', 'template'}
 XLINK = '{http://www.w3.org/1999/xlink}href'
 PRINT_STYLE = '''
 @page { size: A4; margin: 18mm 20mm; }
-body { margin: 0; color: #171717; font: 11pt/1.65 "PingFang SC", sans-serif; }
+body { margin: 0; color: #171717; font: 11pt/1.65 "PingFang SC", "Microsoft YaHei", sans-serif; }
 p { margin: .45em 0; orphans: 3; widows: 3; }
 h1,h2,h3,h4,h5,h6 { line-height: 1.35; break-after: avoid; }
 img { display: block; max-width: 100%; max-height: 175mm; width: auto; height: auto; margin: .7em auto; }
@@ -43,14 +45,29 @@ a { color: inherit; }
 '''
 
 
+COVER_SCRIPT = '''window.addEventListener('load', () => {
+    const cover = document.querySelector('.cover img');
+    if (cover && cover.naturalWidth) {
+        const width = 794; // A4 width at 96 dpi, rounded to avoid fractional page overflow.
+        const height = Math.round(width * cover.naturalHeight / cover.naturalWidth);
+        cover.style.height = `${height}px`;
+        document.styleSheets[0].insertRule(`@page cover { size: ${width}px ${height}px; margin: 0; }`);
+    }
+});'''
+
+
 # Source and packaged builds both use the same dependency without downloading at runtime.
-sys.path.insert(0, str(PYPDF_WHEEL))
+if PYPDF_WHEEL.is_file():
+    sys.path.insert(0, str(PYPDF_WHEEL))
 
 
 def render_pdf(folder, title, paths, resources, media, *, cover_page=None):
-    chrome = next((base / CHROME for base in (Path('/'), Path.home()) if (base / CHROME).is_file()), None)
-    if chrome is None:
-        raise RuntimeError('PDF 导出需要 Google Chrome，请先将它安装到「应用程序」。')
+    if sys.platform == 'win32':
+        chrome = None
+    else:
+        chrome = next((base / CHROME for base in (Path('/'), Path.home()) if (base / CHROME).is_file()), None)
+        if chrome is None:
+            raise RuntimeError('PDF 导出需要 Google Chrome，请先将它安装到「应用程序」。')
     paths = list(dict.fromkeys(paths))
     anchors = {path: f'chapter-{index}' for index, path in enumerate(paths, 1)}
     image_urls = {}
@@ -134,9 +151,11 @@ def render_pdf(folder, title, paths, resources, media, *, cover_page=None):
                 and not ''.join(section.itertext()).strip()):
             section.set('class', 'cover')
 
+    nonce = token_urlsafe()
     header = (
         '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src file: data:; style-src \'unsafe-inline\'">'
+        f'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src file: data:; style-src \'unsafe-inline\'; script-src \'nonce-{nonce}\'">'
+        f'<script nonce="{nonce}">{COVER_SCRIPT}</script>'
         f'<title>{escape(title)}</title><style>{PRINT_STYLE}</style><body>'
     ).encode()
     footer = b'</body></html>'
@@ -165,10 +184,34 @@ def render_pdf(folder, title, paths, resources, media, *, cover_page=None):
     with pdf.open('rb') as handle:
         if handle.read(5) == b'%PDF-':
             return pdf
-    raise RuntimeError('Chrome 生成的文件不是有效的 PDF。')
+    raise RuntimeError('浏览器生成的文件不是有效的 PDF。')
+
+
+def print_windows_pdf(document, pdf):
+    roots = [Path(os.environ[key]) for key in ('ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA')
+             if os.environ.get(key)]
+    browsers = ('Microsoft/Edge/Application/msedge.exe', 'Google/Chrome/Application/chrome.exe')
+    installed = [root / name for name in browsers for root in roots if (root / name).is_file()]
+    if not installed:
+        raise RuntimeError('PDF 导出需要 Microsoft Edge 或 Google Chrome，请先安装其中一个浏览器。')
+    for browser in installed:
+        with TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+            try:
+                subprocess.run([str(browser), '--headless', '--no-first-run', '--disable-background-networking',
+                                f'--user-data-dir={profile}', '--no-pdf-header-footer', f'--print-to-pdf={pdf}',
+                                document.as_uri()], timeout=300, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if pdf.is_file() and pdf.stat().st_size:
+                    return
+            except (OSError, subprocess.CalledProcessError):
+                pass
+            pdf.unlink(missing_ok=True)
+    raise RuntimeError('浏览器未能生成 PDF，请检查 Edge 或 Chrome 能否正常启动。')
 
 
 def print_pdf(chrome, document, pdf):
+    if chrome is None:
+        return print_windows_pdf(document, pdf)
     # Use Chrome's private DevTools pipe so large PDFs can be read in bounded chunks.
     timeout = 300
     with subprocess.Popen(
@@ -232,16 +275,6 @@ def print_pdf(chrome, document, pdf):
                 raise RuntimeError('Chrome 无法打开待打印的书籍。')
             while loader not in loaded:
                 receive()
-            # Match the first sheet to the loaded image without cropping its artwork.
-            command('Runtime.evaluate', expression="""
-                const cover = document.querySelector('.cover img');
-                if (cover && cover.naturalWidth) {
-                    const width = 794; // A4 width at 96 dpi, rounded to avoid fractional page overflow.
-                    const height = Math.round(width * cover.naturalHeight / cover.naturalWidth);
-                    cover.style.height = `${height}px`;
-                    document.styleSheets[0].insertRule(`@page cover { size: ${width}px ${height}px; margin: 0; }`);
-                }
-            """)
             stream = command('Page.printToPDF', transferMode='ReturnAsStream', preferCSSPageSize=True,
                              displayHeaderFooter=False, generateTaggedPDF=False, printBackground=True)['stream']
             with pdf.open('wb') as output:
@@ -270,7 +303,7 @@ def merge_pdf_parts(parts, pdf):
         for part in parts:
             reader = PdfReader(part, strict=True)
             if not reader.pages:
-                raise RuntimeError('Chrome 生成了空白的 PDF 分段。')
+                raise RuntimeError('浏览器生成了空白的 PDF 分段。')
             writer.append(reader, import_outline=False)
         writer.write(pdf)
     except PyPdfError as error:

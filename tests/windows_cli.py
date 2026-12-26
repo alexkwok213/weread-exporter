@@ -87,6 +87,25 @@ class CLITest(unittest.TestCase):
         self.assertGreater(saved['destinations'][str(self.output)]['exports'][self.book.id]['exported_at'], 0)
         self.assertEqual(len(list(self.output.glob('*.epub'))), 1)
 
+    def test_pdf_export_and_history_use_the_selected_format(self):
+        self.save_export()
+        self.book.fingerprint = ''
+        with (patch.object(cli, 'scan', return_value=[self.book]),
+              patch.object(library, 'find_disk', return_value=self.root / 'fixture.vhd'),
+              patch.object(library, 'library', return_value=nullcontext(None)),
+              patch.object(library, 'archives', return_value=[]),
+              patch.object(library, 'read', return_value=b'<html><body><p>Chapter text</p></body></html>')):
+            code, data, _ = self.call('export', '--all', '--format', 'pdf')
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data['counts']['exported'], 1)
+            _, again, _ = self.call('export', '--id', self.book.id, '--format', 'pdf')
+            self.assertEqual(again['counts']['skipped'], 1)
+        _, history, _ = self.call('status', '--format', 'pdf')
+        path = Path(history['books'][0]['path'])
+        self.assertEqual(path.suffix, '.pdf')
+        self.assertTrue(path.read_bytes().startswith(b'%PDF-'))
+        self.assertEqual(self.call('status')[1]['books'][0]['epub'], str(self.output / 'existing.epub'))
+
     def test_selected_format_does_not_reuse_or_replace_existing_epub_history(self):
         self.save_export()
         original = self.state_path.read_bytes()

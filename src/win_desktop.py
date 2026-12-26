@@ -22,7 +22,7 @@ from win_widgets import (BG, MUTED, SIDE, BLUE, INK, FONT, LINE, HOVER, ROW_ALT,
 
 COLORS = {'待导出': '#147ad6', '已导出': '#21844a', '导出失败': '#c33c37',
           '未就绪': MUTED, '正在导出…': '#147ad6'}
-FORMAT_LABELS = {'epub': 'EPUB', 'markdown': 'Markdown', 'txt': 'TXT'}
+FORMAT_LABELS = {'epub': 'EPUB', 'markdown': 'Markdown', 'txt': 'TXT', 'pdf': 'PDF'}
 REFRESH_INTERVAL_MS = 15_000
 
 

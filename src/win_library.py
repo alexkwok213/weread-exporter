@@ -693,6 +693,28 @@ def make_epub(book, source, *, include_layout=True):
     return result
 
 
+def write_pdf(book, folder):
+    from pdf_export import render_pdf
+
+    paths = [page.file_name for page in book.spine]
+    cover = next((entry['item'].file_name for entry in book.guide if entry['type'] == 'cover'), None)
+    resources = {page.file_name: page.get_content() for page in book.spine}
+    media = {}
+    for item in book.get_items():
+        if item.media_type.startswith('image/') or item.media_type == 'text/css':
+            resources[item.file_name] = item.get_content()
+            media[item.file_name] = item.media_type
+
+    # EbookLib builds the navigation document only when writing an EPUB.
+    nav = ET.fromstring('<html><body><h1>目录</h1><ol/></body></html>')
+    listing = nav.find('body/ol')
+    for link in book.toc:
+        ET.SubElement(ET.SubElement(listing, 'li'), 'a', href=link.href).text = link.title
+    resources['nav.xhtml'] = ET.tostring(nav, encoding='utf-8')
+    paths.insert(1 if paths[0] == cover else 0, 'nav.xhtml')
+    return render_pdf(folder, book.title, paths, resources, media, cover_page=cover)
+
+
 def export(book, output, output_format='epub', *, cache_path=None):
     if output_format not in FORMATS:
         raise ValueError('不支持的导出格式')
@@ -707,7 +729,7 @@ def export(book, output, output_format='epub', *, cache_path=None):
         if output_format == 'txt':
             documents = read_documents(book, source)
         else:
-            result = make_epub(book, source, include_layout=output_format == 'epub')
+            result = make_epub(book, source, include_layout=output_format in ('epub', 'pdf'))
     with library(disk_path) as volume:
         if content_fingerprint(BookFiles(volume, book.root), book) != before:
             raise ValueError('下载内容发生变化，已取消本次导出，稍后将重试')
@@ -725,13 +747,16 @@ def export(book, output, output_format='epub', *, cache_path=None):
     output.mkdir(parents=True, exist_ok=True)
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', book.title)[:120].strip(' .') or '微信读书'
     with tempfile.TemporaryDirectory(dir=output) as tmp:
-        draft = Path(tmp) / 'book.epub'
-        with draft.open('wb') as stream:
-            epub.write_epub(stream, result, {'raise_exceptions': True, 'epub3_pages': False})
-        with ZipFile(draft) as z:
-            if z.testzip() or not result.spine:
-                raise ValueError('EPUB 校验失败')
-        target = output / (title + '.epub')
+        if output_format == 'pdf':
+            draft = write_pdf(result, Path(tmp).resolve())
+        else:
+            draft = Path(tmp) / 'book.epub'
+            with draft.open('wb') as stream:
+                epub.write_epub(stream, result, {'raise_exceptions': True, 'epub3_pages': False})
+            with ZipFile(draft) as z:
+                if z.testzip() or not result.spine:
+                    raise ValueError('EPUB 校验失败')
+        target = output / (title + draft.suffix)
         i = 2
         while True:
             if not target.exists():
@@ -739,7 +764,7 @@ def export(book, output, output_format='epub', *, cache_path=None):
                     return draft.rename(target)
                 except FileExistsError:
                     pass  # Another concurrent export used the same title.
-            target = output / f'{title} ({i}).epub'
+            target = output / f'{title} ({i}){draft.suffix}'
             i += 1
 
 

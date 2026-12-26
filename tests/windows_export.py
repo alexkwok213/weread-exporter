@@ -60,6 +60,53 @@ class ExportTest(unittest.TestCase):
             item = opf.find(".//{*}item[@href='Text/1.html']")
             self.assertEqual(item.get('media-type'), 'application/xhtml+xml')
 
+    def test_missing_browser_does_not_publish_pdf(self):
+        with patch.object(w, 'read', return_value=b'<html><body>Text</body></html>'), \
+                patch.dict('os.environ', {'ProgramFiles(x86)': '', 'ProgramFiles': '', 'LOCALAPPDATA': ''}):
+            with self.assertRaisesRegex(RuntimeError, 'Edge.*Chrome'):
+                w.export(self.book, self.output, 'pdf')
+        self.assertFalse(list(self.output.iterdir()))
+
+    def test_pdf_prints_full_cover_linked_contents_text_and_picture(self):
+        from pypdf import PdfReader
+        self.book.chapters = [('Cover', ['Text/cover.xhtml']), ('Chapter', ['Text/1.html'])]
+        files = {
+            'Text/cover.xhtml': b'<html><body><img src="../Images/cover.svg"/></body></html>',
+            'Images/cover.svg': b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="500">'
+                                b'<rect width="300" height="500"/></svg>',
+            'Text/1.html': b'<html><body><p>Searchable body</p><img src="../Images/inside.png"/></body></html>',
+            'Images/inside.png': PNG,
+        }
+        old = self.output / (self.book.title + '.pdf')
+        old.write_bytes(b'previous')
+        with patch.object(w, 'read', side_effect=lambda _, path: files[path.removeprefix(self.book.root)]):
+            path = w.export(self.book, self.output, 'pdf')
+        self.assertEqual(old.read_bytes(), b'previous')
+        self.assertEqual(path.suffix, '.pdf')
+        reader = PdfReader(path)
+        cover, contents = reader.pages[:2]
+        self.assertAlmostEqual(float(cover.mediabox.width / cover.mediabox.height), .6, places=2)
+        self.assertFalse(cover.extract_text().strip())
+        self.assertAlmostEqual(float(contents.mediabox.height), 842, delta=1)
+        self.assertIn('Chapter', contents.extract_text())
+        self.assertIn('Searchable body', contents.extract_text())
+        self.assertTrue(contents['/Resources']['/XObject'])
+        anchors = reader.named_destinations
+        targets = [reader.get_destination_page_number(anchors[a.get_object()['/Dest']])
+                   for a in contents['/Annots']]
+        self.assertEqual(targets[:2], [0, 1])
+
+    def test_pdf_txt_book_with_generated_cover_and_split_render(self):
+        from pypdf import PdfReader
+        self.book.format, self.book.cover = 'txt', 'https://example.com/book.png'
+        with patch.object(w, 'read', return_value=b'First line\nSecond line'), \
+                patch.object(w, 'urlopen', return_value=io.BytesIO(PNG)), \
+                patch('pdf_export.PDF_SPLIT_BYTES', 1), patch('pdf_export.PDF_PART_SECTIONS', 2):
+            path = w.export(self.book, self.output, 'pdf')
+        reader = PdfReader(path)
+        self.assertEqual(len(reader.pages), 3)
+        self.assertIn('First line', reader.pages[-1].extract_text())
+
     def test_native_markdown_and_txt_keep_chapter_order_and_picture_captions(self):
         self.book.chapters.append(('附录', ['Text/2.html']))
         sources = {

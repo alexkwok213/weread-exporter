@@ -1,5 +1,6 @@
 dissect.hypervisor==3.21
 ext4==1.4.1
 EbookLib==0.20
+pypdf==7.3.0
 lxml==6.2.1
 cryptography==51.0.1

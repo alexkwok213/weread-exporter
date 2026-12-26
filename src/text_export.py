@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, unquote_to_bytes, urlsplit
 
 
-FORMATS = ('epub', 'markdown', 'txt')
+FORMATS = ('epub', 'markdown', 'txt', 'pdf')
 
 
 def existing_export(record):
